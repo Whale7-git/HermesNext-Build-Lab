@@ -54,6 +54,10 @@ jobs:
           path: upstream
           fetch-depth: 0
           persist-credentials: false
+      - name: Select measured release version
+        if: inputs.release_bump && inputs.phase == 'measure'
+        run: |
+          printf 'BUILD_NUMBER=36\nMARKETING_VERSION=1.0.36\n' >> "$GITHUB_ENV"
       - name: Validate and identify the toolchain
         id: toolchain
         run: |
@@ -90,10 +94,6 @@ jobs:
             lab-state/checkout-path.txt
           key: lab-b-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ inputs.prime_run }}
           fail-on-cache-miss: true
-      - name: Select measured release version
-        if: inputs.release_bump && inputs.phase == 'measure'
-        run: |
-          printf 'BUILD_NUMBER=36\nMARKETING_VERSION=1.0.36\n' >> "$GITHUB_ENV"
       - name: Prepare identical sources and resolve dependencies once
         working-directory: upstream
         run: |
