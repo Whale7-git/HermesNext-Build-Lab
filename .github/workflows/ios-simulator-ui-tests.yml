@@ -57,7 +57,7 @@ env:
 jobs:
   mock-gateway-tests:
     name: Mock Gateway Python Tests
-    if: env.RUN_UNIT_TESTS == 'true'
+    if: github.event_name != 'workflow_dispatch' || inputs.run_unit_tests == true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -76,7 +76,7 @@ jobs:
 
   relay-tests:
     name: Relay Typecheck & Tests
-    if: env.RUN_UNIT_TESTS == 'true'
+    if: github.event_name != 'workflow_dispatch' || inputs.run_unit_tests == true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -101,7 +101,7 @@ jobs:
 
   hermeskit-unit-tests:
     name: HermesKit Swift Unit Tests & Overlays
-    if: env.RUN_UNIT_TESTS == 'true'
+    if: github.event_name != 'workflow_dispatch' || inputs.run_unit_tests == true
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
