@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+import hashlib, json, os, pathlib, sys
+
+roots = ['App', 'Packages', 'Push', 'UITests', 'Hermes.xcodeproj', 'project.yml']
+mode, manifest = sys.argv[1], pathlib.Path(sys.argv[2])
+def tracked_inputs():
+    for name in roots:
+        root = pathlib.Path(name)
+        if root.is_file():
+            yield root
+        elif root.is_dir():
+            for p in sorted(root.rglob('*')):
+                if p.is_file() and not p.is_symlink() and not any(s in ('.git', '.build', 'xcuserdata') for s in p.parts):
+                    yield p
+
+def digest(p):
+    with p.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+if mode == 'save':
+    values = {str(p): [digest(p), p.stat().st_mtime_ns] for p in tracked_inputs()}
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps(values, sort_keys=True))
+    print(f'Recorded mtimes for {len(values)} generated/checked-out input files')
+elif mode == 'restore':
+    values = json.loads(manifest.read_text())
+    restored, different = 0, []
+    for p in tracked_inputs():
+        prev = values.get(str(p))
+        if prev is None or prev[0] != digest(p):
+            different.append(str(p))
+        else:
+            os.utime(p, ns=(p.stat().st_atime_ns, prev[1]))
+            restored += 1
+    print(f'Restored {restored} unchanged input mtimes; {len(different)} unrecognized/different, before edit')
+    if restored == 0 or different:
+        raise SystemExit('Generated input set does not match the warm-up; refusing a misleading A/B: ' + ', '.join(different[:12]))
+    file = pathlib.Path('App/HermesNext/HermesNextAboutView.swift')
+    before, after = 'Text("HermesNext Customizations")', 'Text("HermesNext Customizations (lab)")'
+    text = file.read_text()
+    assert text.count(before) == 1 and after not in text
+    file.write_text(text.replace(before, after, 1))
+    print(f'Applied one deliberate Swift edit: {file}')
+else:
+    raise SystemExit('Unexpected mode')
+
