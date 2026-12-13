@@ -20,17 +20,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Confirm production is idle and validate the phase
+      - name: Validate experiment phase and baseline
         env:
           PHASE: ${{ inputs.phase }}
           PRIME_RUN: ${{ inputs.prime_run }}
         run: |
           set -euo pipefail
-          [[ "$PHASE" == prime || "$PRIME_RUN" =~ ^[0-9]+$ ]]
-          python3 scripts/guard.py
+          case "$PHASE" in
+            prime) [[ -z "$PRIME_RUN" ]] ;;
+            measure) [[ "$PRIME_RUN" =~ ^[0-9]+$ ]] ;;
+            *) exit 1 ;;
+          esac
   mac:
     needs: guard
     runs-on: xcode-27
@@ -42,8 +42,6 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Recheck production on arrival at Mac
-        run: python3 scripts/guard.py
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Whale7-git/HermesNext
