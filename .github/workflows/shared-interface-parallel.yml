@@ -1,0 +1,123 @@
+name: HermesNext parallel shared-interface A/B
+on:
+  push:
+    branches: [experiment/shared-interface-parallel]
+    paths: ['.github/workflows/shared-interface-parallel.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hermesnext-build-lab
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: '24472550a44717c760dfb660c07af9665ae612e2'
+  BUILD_NUMBER: '36'
+  MARKETING_VERSION: '1.0.36'
+jobs:
+  measure:
+    name: Build arm ${{ matrix.arm }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [a, b]
+    env:
+      LAB_STATE: ${{ github.workspace }}/lab-state
+      ARM: ${{ matrix.arm }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Whale7-git/HermesNext
+          ref: ${{ env.SOURCE_SHA }}
+          path: upstream
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify toolchain, source and hardware
+        id: toolchain
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = "$SOURCE_SHA"
+          xcodebuild -version | grep -F 'Xcode 27.1'
+          command -v xcodegen >/dev/null || brew install xcodegen
+          mkdir -p results "$LAB_STATE"
+          (xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; uname -m; xcodegen --version) | tee results/toolchain.txt
+          (sysctl hw.model hw.ncpu hw.memsize; sw_vers) | tee results/hardware.txt
+          echo "id=$(shasum -a 256 results/toolchain.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          { echo '| Arm | Mode | Xcode | Package + validation | IPA checks |'; echo '|---|---|---:|---:|---|'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Restore shared SwiftPM dependencies
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: lab-state/packages
+          key: lab-packages-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}
+          fail-on-cache-miss: true
+      - name: Restore A compiler cache
+        if: matrix.arm == 'a'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: lab-state/cas-a
+          key: lab-a-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-49068009090
+          fail-on-cache-miss: true
+      - name: Restore B incremental state
+        if: matrix.arm == 'b'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            lab-state/dd-b
+            lab-state/inputs.json
+            lab-state/checkout-path.txt
+          key: lab-b-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-49068009090
+          fail-on-cache-miss: true
+      - name: Prepare the release and apply the same shared API edit
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          python3 Scripts/check-hermesnext-localization.py
+          python3 Scripts/test-hermesnext-customizations.py
+          python3 Scripts/prepare-hermesnext.py
+          python3 Scripts/apply-hermesnext-customizations.py --report "$GITHUB_WORKSPACE/results/overlays.json"
+          xcodegen generate
+          time xcodebuild -resolvePackageDependencies -project Hermes.xcodeproj -scheme Hermes -clonedSourcePackagesDirPath "$LAB_STATE/packages"
+          if [ "$ARM" = b ]; then
+            test "$(pwd -P)" = "$(cat "$LAB_STATE/checkout-path.txt")"
+            python3 "$GITHUB_WORKSPACE/scripts/inputs.py" restore-release "$LAB_STATE/inputs.json"
+          fi
+          python3 "$GITHUB_WORKSPACE/scripts/edit-shared-interface.py" "$GITHUB_WORKSPACE/results/changes.json"
+          shasum -a 256 "$GITHUB_WORKSPACE/results/changes.json" project.yml Hermes.xcodeproj/project.pbxproj App/HermesNext/HermesNextBuildManifest.swift
+      - name: Compile, package and check IPA
+        working-directory: upstream
+        run: bash "$GITHUB_WORKSPACE/scripts/build-arm.sh" "$ARM"
+      - name: Save A compiler cache
+        if: matrix.arm == 'a'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: lab-state/cas-a
+          key: lab-a-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ github.run_id }}
+      - name: Record B cache manifest
+        if: matrix.arm == 'b'
+        working-directory: upstream
+        run: python3 "$GITHUB_WORKSPACE/scripts/inputs.py" save "$LAB_STATE/inputs.json"
+      - name: Save B incremental state
+        if: matrix.arm == 'b'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            lab-state/dd-b
+            lab-state/inputs.json
+            lab-state/checkout-path.txt
+          key: lab-b-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ github.run_id }}
+      - name: Upload timings, edit fingerprints and build logs only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hermesnext-shared-api-${{ matrix.arm }}-${{ github.run_id }}
+          path: |
+            results/*.log
+            results/*-metrics.json
+            results/changes.json
+            results/toolchain.txt
+            results/hardware.txt
+          retention-days: 7
