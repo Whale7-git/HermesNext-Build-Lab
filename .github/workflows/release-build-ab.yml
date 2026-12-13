@@ -1,0 +1,139 @@
+name: HermesNext Release Build A/B
+on:
+  workflow_call:
+    inputs:
+      phase:
+        required: true
+        type: string
+      prime_run:
+        required: false
+        default: ''
+        type: string
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: '24472550a44717c760dfb660c07af9665ae612e2'
+  BUILD_NUMBER: '35'
+  MARKETING_VERSION: '1.0.35'
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm production is idle and validate the phase
+        env:
+          PHASE: ${{ inputs.phase }}
+          PRIME_RUN: ${{ inputs.prime_run }}
+        run: |
+          set -euo pipefail
+          [[ "$PHASE" == prime || "$PRIME_RUN" =~ ^[0-9]+$ ]]
+          python3 scripts/guard.py
+  mac:
+    needs: guard
+    runs-on: xcode-27
+    timeout-minutes: 70
+    env:
+      LAB_STATE: ${{ github.workspace }}/lab-state
+      PHASE: ${{ inputs.phase }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Recheck production on arrival at Mac
+        run: python3 scripts/guard.py
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Whale7-git/HermesNext
+          ref: ${{ env.SOURCE_SHA }}
+          path: upstream
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate and identify the toolchain
+        id: toolchain
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = "$SOURCE_SHA"
+          xcodebuild -version | grep -F 'Xcode 27.1'
+          command -v xcodegen >/dev/null || brew install xcodegen
+          mkdir -p results "$LAB_STATE"
+          (xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; uname -m; xcodegen --version) | tee results/toolchain.txt
+          echo "id=$(shasum -a 256 results/toolchain.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          { echo "Phase: $PHASE · baseline: $SOURCE_SHA"; echo; echo '| Arm | Mode | Xcode | Package + validation | IPA checks |'; echo '|---|---|---:|---:|---|'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Restore shared SwiftPM dependencies
+        id: packages
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: lab-state/packages
+          key: lab-packages-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}
+      - name: Restore A arm compiler cache
+        if: inputs.phase == 'measure'
+        id: cachea
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: lab-state/cas-a
+          key: lab-a-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ inputs.prime_run }}
+          fail-on-cache-miss: true
+      - name: Restore B arm incremental state
+        if: inputs.phase == 'measure'
+        id: cacheb
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            lab-state/dd-b
+            lab-state/inputs.json
+            lab-state/checkout-path.txt
+          key: lab-b-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ inputs.prime_run }}
+          fail-on-cache-miss: true
+      - name: Prepare identical sources and resolve dependencies once
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          python3 Scripts/check-hermesnext-localization.py
+          python3 Scripts/test-hermesnext-customizations.py
+          python3 Scripts/prepare-hermesnext.py
+          python3 Scripts/apply-hermesnext-customizations.py --report "$GITHUB_WORKSPACE/results/overlays.json"
+          xcodegen generate
+          time xcodebuild -resolvePackageDependencies -project Hermes.xcodeproj -scheme Hermes -clonedSourcePackagesDirPath "$LAB_STATE/packages"
+          if [ "$PHASE" = prime ]; then
+            pwd -P > "$LAB_STATE/checkout-path.txt"
+            python3 "$GITHUB_WORKSPACE/scripts/inputs.py" save "$LAB_STATE/inputs.json"
+          else
+            test "$(pwd -P)" = "$(cat "$LAB_STATE/checkout-path.txt")"
+            python3 "$GITHUB_WORKSPACE/scripts/inputs.py" restore "$LAB_STATE/inputs.json"
+          fi
+      - name: Build A sequentially (WMO + CAS)
+        working-directory: upstream
+        run: bash "$GITHUB_WORKSPACE/scripts/build-arm.sh" a
+      - name: Build B sequentially (incremental Release)
+        working-directory: upstream
+        run: bash "$GITHUB_WORKSPACE/scripts/build-arm.sh" b
+      - name: Save A arm baseline cache
+        if: inputs.phase == 'prime'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: lab-state/cas-a
+          key: lab-a-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ github.run_id }}
+      - name: Save B arm baseline incremental state
+        if: inputs.phase == 'prime'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            lab-state/dd-b
+            lab-state/inputs.json
+            lab-state/checkout-path.txt
+          key: lab-b-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ github.run_id }}
+      - name: Collect metrics and logs only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: hermesnext-ab-${{ inputs.phase }}-${{ github.run_id }}
+          path: |
+            results/*.log
+            results/*-metrics.json
+            results/toolchain.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
