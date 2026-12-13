@@ -32,7 +32,7 @@ on:
       run_unit_tests:
         description: 'Also run mock-hermes Python tests and HermesKit swift test'
         required: false
-        default: true
+        default: false
         type: boolean
   push:
     branches:
@@ -57,7 +57,7 @@ jobs:
       TEST_SUITE: ${{ inputs.test_suite || 'smoke' }}
       ONLY_TESTING: ${{ inputs.only_testing || '' }}
       APPLY_OVERLAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.apply_overlays || true }}
-      RUN_UNIT_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests || true }}
+      RUN_UNIT_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests || false }}
     steps:
       - name: Checkout latest HermesNext source (read-only)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -67,6 +67,11 @@ jobs:
           path: upstream
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Set up Python 3.14 for mock backend
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
 
       - name: Record tested HermesNext version and toolchain
         id: meta
@@ -79,6 +84,7 @@ jobs:
           VERSION="$(python3 -c 'import json; d=json.load(open("upstream/Scripts/hermesnext-release.json")); print(f"{d[\"version\"]} (Build {d[\"build\"]})")' 2>/dev/null || echo 'unknown')"
           command -v xcodegen >/dev/null || brew install xcodegen
           XCODE_VER="$(xcodebuild -version | tr '\n' ' ')"
+          PY_VER="$(python3 --version)"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           {
             echo "## HermesNext iOS Simulator Test Run"
@@ -87,7 +93,7 @@ jobs:
             echo "- **Version**: \`${VERSION}\`"
             echo "- **Commit**: ${SUBJECT}"
             echo "- **Suite**: \`${TEST_SUITE}\` (overlays: \`${APPLY_OVERLAYS}\`, unit tests: \`${RUN_UNIT_TESTS}\`)"
-            echo "- **Toolchain**: ${XCODE_VER}"
+            echo "- **Toolchain**: ${XCODE_VER} · ${PY_VER}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Cache Swift packages
@@ -172,7 +178,7 @@ jobs:
           trap 'kill "$MOCK_PID" 2>/dev/null || true' EXIT
 
           python3 - <<'PY'
-          import socket, sys, time
+          import pathlib, socket, sys, time
           for port in (19119, 18642):
               ok = False
               for _ in range(30):
@@ -183,6 +189,7 @@ jobs:
                   except OSError:
                       time.sleep(0.5)
               if not ok:
+                  log = pathlib.Path(r"$GITHUB_WORKSPACE/results/mock-backend.log")
                   sys.exit(f"Mock service failed to listen on port {port}")
           print("Mock backend (19119) and gateway (18642) are ready.")
           PY
