@@ -1,0 +1,72 @@
+name: HermesNext 1.0.43 candidate verification (no release)
+on:
+  push:
+    branches: [experiment/reliability-1043-verify]
+    paths: ['.github/workflows/reliability-1043-verify.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hermesnext-build-lab
+  cancel-in-progress: false
+env:
+  SOURCE_SHA: 'f7e22a4d031532399851f793b132ca064c76f306'
+  BUILD_NUMBER: '43'
+  MARKETING_VERSION: '1.0.43'
+jobs:
+  candidate:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      LAB_STATE: ${{ github.workspace }}/lab-state
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Whale7-git/HermesNext
+          ref: ${{ env.SOURCE_SHA }}
+          path: upstream
+          persist-credentials: false
+      - name: Check branch tests, then generate the exact release inputs
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          mkdir -p "$GITHUB_WORKSPACE/results" "$LAB_STATE"
+          python3 Scripts/check-hermesnext-localization.py
+          python3 Scripts/test-hermesnext-customizations.py
+          python3 Scripts/test-hermesnext-ux-overlays.py
+          python3 -W error::SyntaxWarning Scripts/test-hermesnext-chat-tools-overlays.py
+          python3 Scripts/prepare-hermesnext.py
+          python3 Scripts/apply-hermesnext-customizations.py
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          ux = json.loads(Path(".hermesnext-ux-report.json").read_text())
+          chat = json.loads(Path(".hermesnext-chat-tools-report.json").read_text())
+          assert ux["waiting_queue_migration"] and ux["composer_attachment_send_race"]
+          assert chat["chat_context_usage"]
+          PY
+      - name: Exercise the generated queue storage with real Swift filesystem faults
+        working-directory: upstream
+        run: python3 Scripts/test-hermesnext-waiting-queue-migration.py
+      - name: Compile Release and check the App and all extensions
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild -resolvePackageDependencies -project Hermes.xcodeproj -scheme Hermes -clonedSourcePackagesDirPath "$LAB_STATE/packages"
+          bash "$GITHUB_WORKSPACE/scripts/build-arm.sh" b
+      - name: Collect verification logs only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reliability-verification-${{ github.run_id }}
+          path: |
+            results/*.log
+            results/*-metrics.json
+          if-no-files-found: ignore
+          retention-days: 7
