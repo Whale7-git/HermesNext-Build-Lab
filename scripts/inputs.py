@@ -22,10 +22,11 @@ if mode == 'save':
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(json.dumps(values, sort_keys=True))
     print(f'Recorded mtimes for {len(values)} generated/checked-out input files')
-elif mode == 'restore':
+elif mode in ('restore', 'restore-release'):
     values = json.loads(manifest.read_text())
-    restored, different = 0, []
+    restored, different, seen = 0, [], set()
     for p in tracked_inputs():
+        seen.add(str(p))
         prev = values.get(str(p))
         if prev is None or prev[0] != digest(p):
             different.append(str(p))
@@ -33,7 +34,14 @@ elif mode == 'restore':
             os.utime(p, ns=(p.stat().st_atime_ns, prev[1]))
             restored += 1
     print(f'Restored {restored} unchanged input mtimes; {len(different)} unrecognized/different, before edit')
-    if restored == 0 or different:
+    missing = set(values) - seen
+    if mode == 'restore-release':
+        expected = {'project.yml', 'Hermes.xcodeproj/project.pbxproj'}
+        if restored == 0 or set(different) != expected or missing:
+            raise SystemExit(f'Unexpected release input drift: changed={different}; missing={sorted(missing)}')
+        print('Only release build settings changed; no Swift edits')
+        sys.exit(0)
+    if restored == 0 or different or missing:
         raise SystemExit('Generated input set does not match the warm-up; refusing a misleading A/B: ' + ', '.join(different[:12]))
     file = pathlib.Path('App/HermesNext/HermesNextAboutView.swift')
     before, after = 'Text("HermesNext Customizations")', 'Text("HermesNext Customizations (lab)")'
