@@ -1,4 +1,4 @@
-name: HermesNext A/B - release bump only
+name: HermesNext A/B - build35 to build36 (no Swift changes)
 on:
   push:
     branches: [experiment/release-bump-35-to-36]
