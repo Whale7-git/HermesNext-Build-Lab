@@ -34,6 +34,8 @@ folder, start, end = pathlib.Path(folder), int(start), int(end)
 with zipfile.ZipFile(folder / f'{arm}-unsigned.ipa') as z:
     app = 'Payload/Hermes.app/'
     plist = plistlib.loads(z.read(app + 'Info.plist'))
+    assert plist['CFBundleShortVersionString'] == os.environ['MARKETING_VERSION'], plist
+    assert plist['CFBundleVersion'] == os.environ['BUILD_NUMBER'], plist
     assert plist['CFBundleIdentifier'] == 'com.whale7.hermesnext'
     assert 'iPhoneOS' in plist['CFBundleSupportedPlatforms']
     assert app + plist['CFBundleExecutable'] in z.namelist()
