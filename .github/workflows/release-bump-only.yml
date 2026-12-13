@@ -1,0 +1,17 @@
+name: HermesNext A/B - release bump only
+on:
+  push:
+    branches: [experiment/release-bump-35-to-36]
+    paths: ['.github/workflows/release-bump-only.yml']
+permissions:
+  contents: read
+concurrency:
+  group: hermesnext-build-lab
+  cancel-in-progress: false
+jobs:
+  measure:
+    uses: ./.github/workflows/release-build-ab.yml
+    with:
+      phase: measure
+      prime_run: '49068009090'
+      release_bump: true
