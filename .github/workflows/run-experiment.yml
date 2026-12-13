@@ -1,0 +1,29 @@
+name: Run HermesNext Release A/B
+on:
+  workflow_dispatch:
+    inputs:
+      resume_prime_run:
+        description: 'Optional: prior successful prime run ID; skip warm-up and only measure'
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: hermesnext-build-lab
+  cancel-in-progress: false
+jobs:
+  prime:
+    if: inputs.resume_prime_run == ''
+    uses: ./.github/workflows/release-build-ab.yml
+    with:
+      phase: prime
+  measure:
+    needs: prime
+    if: >-
+      ${{ !cancelled() &&
+          (needs.prime.result == 'success' ||
+           (needs.prime.result == 'skipped' && inputs.resume_prime_run != '')) }}
+    uses: ./.github/workflows/release-build-ab.yml
+    with:
+      phase: measure
+      prime_run: ${{ inputs.resume_prime_run || github.run_id }}
