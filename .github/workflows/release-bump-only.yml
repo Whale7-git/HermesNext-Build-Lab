@@ -15,3 +15,5 @@ jobs:
       phase: measure
       prime_run: '49068009090'
       release_bump: true
+
+# Retry after verifying all release metadata diffs against baseline hashes.
