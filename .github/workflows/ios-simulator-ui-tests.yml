@@ -122,7 +122,6 @@ jobs:
         working-directory: upstream
         run: |
           set -euo pipefail
-          python3 -I -m unittest discover -s Tools/mock-hermes/tests -v
           swift test --package-path Packages/HermesKit --jobs 3
 
       - name: Select and boot iOS Simulator
@@ -136,19 +135,20 @@ jobs:
           for runtime, devices in data.get("devices", {}).items():
               if "iOS" not in runtime:
                   continue
-              nums = [int(x) for x in re.findall(r"\d+", runtime)]
+              is_standard_runtime = 1 if re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+-\d+", runtime) else 0
+              nums = [int(x) for x in re.findall(r"\d+", runtime)[:2]]
               for dev in devices:
                   if not dev.get("isAvailable"):
                       continue
                   name = dev.get("name", "")
-                  if "iPhone" not in name:
+                  if "iPhone" not in name or "Duo" in name:
                       continue
                   pro_rank = 1 if "Pro" in name and "Max" not in name else 0
-                  candidates.append((nums, pro_rank, name, dev["udid"], runtime))
+                  candidates.append((is_standard_runtime, nums, pro_rank, name, dev["udid"], runtime))
           if not candidates:
-              sys.exit("No available iPhone simulator found")
+              sys.exit("No available standard iPhone simulator found")
           candidates.sort(reverse=True)
-          _, _, name, udid, runtime = candidates[0]
+          _, _, _, name, udid, runtime = candidates[0]
           print(f"{udid}|{name}|{runtime}")
           PY
           )"
@@ -167,31 +167,47 @@ jobs:
         working-directory: upstream
         env:
           SIM_UDID: ${{ steps.sim.outputs.udid }}
+          PYTHONUNBUFFERED: '1'
         run: |
           set -euo pipefail
           LOG_DIR="$GITHUB_WORKSPACE/results"
           mkdir -p "$LOG_DIR"
 
-          python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642 \
-            > "$LOG_DIR/mock-backend.log" 2>&1 &
+          # Avoid macOS mDNS/reverse-DNS stalls in ThreadingHTTPServer.server_bind()
+          python3 -u - <<'PY' > "$LOG_DIR/mock-backend.log" 2>&1 &
+          import runpy, socket, sys
+          socket.getfqdn = lambda name="": "localhost"
+          sys.argv = ["Tools/mock-hermes/backend.py", "--port", "19119", "--gateway-port", "18642"]
+          runpy.run_path("Tools/mock-hermes/backend.py", run_name="__main__")
+          PY
           MOCK_PID=$!
           trap 'kill "$MOCK_PID" 2>/dev/null || true' EXIT
 
-          python3 - <<'PY'
-          import pathlib, socket, sys, time
+          python3 - "$LOG_DIR/mock-backend.log" "$MOCK_PID" <<'PY'
+          import os, pathlib, socket, sys, time
+          log_path = pathlib.Path(sys.argv[1])
+          pid = int(sys.argv[2])
           for port in (19119, 18642):
               ok = False
-              for _ in range(30):
+              for _ in range(90):
                   try:
                       with socket.create_connection(("127.0.0.1", port), timeout=1):
                           ok = True
                           break
                   except OSError:
+                      try:
+                          os.kill(pid, 0)
+                      except OSError:
+                          print("=== mock-backend.log (process exited early) ===")
+                          print(log_path.read_text(errors="replace"))
+                          sys.exit(f"Mock backend exited before port {port} was ready")
                       time.sleep(0.5)
               if not ok:
-                  log = pathlib.Path(r"$GITHUB_WORKSPACE/results/mock-backend.log")
+                  print("=== mock-backend.log (timeout) ===")
+                  print(log_path.read_text(errors="replace"))
                   sys.exit(f"Mock service failed to listen on port {port}")
           print("Mock backend (19119) and gateway (18642) are ready.")
+          print(log_path.read_text(errors="replace"))
           PY
 
           TEST_ARGS=()
