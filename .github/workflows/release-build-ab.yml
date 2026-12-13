@@ -5,6 +5,10 @@ on:
       phase:
         required: true
         type: string
+      release_bump:
+        required: false
+        type: boolean
+        default: false
       prime_run:
         required: false
         default: ''
@@ -23,6 +27,7 @@ jobs:
       - name: Validate experiment phase and baseline
         env:
           PHASE: ${{ inputs.phase }}
+      RELEASE_BUMP: ${{ inputs.release_bump }}
           PRIME_RUN: ${{ inputs.prime_run }}
         run: |
           set -euo pipefail
@@ -59,7 +64,7 @@ jobs:
           mkdir -p results "$LAB_STATE"
           (xcodebuild -version; xcrun --sdk iphoneos --show-sdk-build-version; uname -m; xcodegen --version) | tee results/toolchain.txt
           echo "id=$(shasum -a 256 results/toolchain.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          { echo "Phase: $PHASE · baseline: $SOURCE_SHA"; echo; echo '| Arm | Mode | Xcode | Package + validation | IPA checks |'; echo '|---|---|---:|---:|---|'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "Phase: $PHASE · baseline: $SOURCE_SHA · build: $BUILD_NUMBER"; echo; echo '| Arm | Mode | Xcode | Package + validation | IPA checks |'; echo '|---|---|---:|---:|---|'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Restore shared SwiftPM dependencies
         id: packages
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
@@ -85,6 +90,10 @@ jobs:
             lab-state/checkout-path.txt
           key: lab-b-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ inputs.prime_run }}
           fail-on-cache-miss: true
+      - name: Select measured release version
+        if: inputs.release_bump && inputs.phase == 'measure'
+        run: |
+          printf 'BUILD_NUMBER=36\nMARKETING_VERSION=1.0.36\n' >> "$GITHUB_ENV"
       - name: Prepare identical sources and resolve dependencies once
         working-directory: upstream
         run: |
@@ -100,7 +109,9 @@ jobs:
             python3 "$GITHUB_WORKSPACE/scripts/inputs.py" save "$LAB_STATE/inputs.json"
           else
             test "$(pwd -P)" = "$(cat "$LAB_STATE/checkout-path.txt")"
-            python3 "$GITHUB_WORKSPACE/scripts/inputs.py" restore "$LAB_STATE/inputs.json"
+            mode=restore
+            if [ "$RELEASE_BUMP" = true ]; then mode=restore-release; fi
+            python3 "$GITHUB_WORKSPACE/scripts/inputs.py" "$mode" "$LAB_STATE/inputs.json"
           fi
       - name: Build A sequentially (WMO + CAS)
         working-directory: upstream
@@ -108,14 +119,14 @@ jobs:
       - name: Build B sequentially (incremental Release)
         working-directory: upstream
         run: bash "$GITHUB_WORKSPACE/scripts/build-arm.sh" b
-      - name: Save A arm baseline cache
-        if: inputs.phase == 'prime'
+      - name: Save A arm cache
+        if: inputs.phase == 'prime' || inputs.release_bump
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: lab-state/cas-a
           key: lab-a-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ env.SOURCE_SHA }}-${{ github.run_id }}
-      - name: Save B arm baseline incremental state
-        if: inputs.phase == 'prime'
+      - name: Save B arm incremental state
+        if: inputs.phase == 'prime' || inputs.release_bump
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
