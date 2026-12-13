@@ -1,0 +1,262 @@
+name: HermesNext iOS Simulator UI Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      hermesnext_ref:
+        description: 'Whale7-git/HermesNext branch, tag, or commit SHA to test'
+        required: false
+        default: 'main'
+        type: string
+      test_suite:
+        description: 'Preset test suite to run on iOS Simulator'
+        required: false
+        default: 'smoke'
+        type: choice
+        options:
+          - smoke
+          - bot
+          - chat
+          - custom
+          - all
+      only_testing:
+        description: 'Comma or space-separated -only-testing identifiers (used when test_suite=custom)'
+        required: false
+        default: ''
+        type: string
+      apply_overlays:
+        description: 'Apply HermesNext customizations before generating the Xcode project'
+        required: false
+        default: true
+        type: boolean
+      run_unit_tests:
+        description: 'Also run mock-hermes Python tests and HermesKit swift test'
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches:
+      - experiment/ios-simulator-ui-tests
+    paths:
+      - '.github/workflows/ios-simulator-ui-tests.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-sim-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator-tests:
+    name: iOS Simulator UI Tests
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      TARGET_REF: ${{ inputs.hermesnext_ref || 'main' }}
+      TEST_SUITE: ${{ inputs.test_suite || 'smoke' }}
+      ONLY_TESTING: ${{ inputs.only_testing || '' }}
+      APPLY_OVERLAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.apply_overlays || true }}
+      RUN_UNIT_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests || true }}
+    steps:
+      - name: Checkout latest HermesNext source (read-only)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Whale7-git/HermesNext
+          ref: ${{ env.TARGET_REF }}
+          path: upstream
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record tested HermesNext version and toolchain
+        id: meta
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/results"
+          SHA="$(git -C upstream rev-parse HEAD)"
+          SHORT_SHA="$(git -C upstream rev-parse --short HEAD)"
+          SUBJECT="$(git -C upstream log -1 --pretty=%s)"
+          VERSION="$(python3 -c 'import json; d=json.load(open("upstream/Scripts/hermesnext-release.json")); print(f"{d[\"version\"]} (Build {d[\"build\"]})")' 2>/dev/null || echo 'unknown')"
+          command -v xcodegen >/dev/null || brew install xcodegen
+          XCODE_VER="$(xcodebuild -version | tr '\n' ' ')"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          {
+            echo "## HermesNext iOS Simulator Test Run"
+            echo ""
+            echo "- **Source**: \`Whale7-git/HermesNext@${TARGET_REF}\` (\`${SHORT_SHA}\`)"
+            echo "- **Version**: \`${VERSION}\`"
+            echo "- **Commit**: ${SUBJECT}"
+            echo "- **Suite**: \`${TEST_SUITE}\` (overlays: \`${APPLY_OVERLAYS}\`, unit tests: \`${RUN_UNIT_TESTS}\`)"
+            echo "- **Toolchain**: ${XCODE_VER}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache Swift packages
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            source-packages
+            ~/Library/Caches/org.swift.swiftpm
+          key: sim-spm-v1-${{ runner.arch }}-${{ hashFiles('upstream/project.yml', 'upstream/Packages/*/Package.swift', 'upstream/Packages/*/Package.resolved') }}
+          restore-keys: sim-spm-v1-${{ runner.arch }}-
+
+      - name: Prepare HermesNext project
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          if [ "$APPLY_OVERLAYS" = "true" ]; then
+            python3 Scripts/check-hermesnext-localization.py
+            python3 Scripts/test-hermesnext-customizations.py
+            python3 Scripts/prepare-hermesnext.py
+            python3 Scripts/apply-hermesnext-customizations.py --report "$GITHUB_WORKSPACE/results/overlays.json"
+          fi
+          xcodegen generate
+
+      - name: Run unit and mock gateway tests
+        if: env.RUN_UNIT_TESTS == 'true'
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          python3 -I -m unittest discover -s Tools/mock-hermes/tests -v
+          swift test --package-path Packages/HermesKit --jobs 3
+
+      - name: Select and boot iOS Simulator
+        id: sim
+        run: |
+          set -euo pipefail
+          SIM_INFO="$(python3 - <<'PY'
+          import json, re, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              nums = [int(x) for x in re.findall(r"\d+", runtime)]
+              for dev in devices:
+                  if not dev.get("isAvailable"):
+                      continue
+                  name = dev.get("name", "")
+                  if "iPhone" not in name:
+                      continue
+                  pro_rank = 1 if "Pro" in name and "Max" not in name else 0
+                  candidates.append((nums, pro_rank, name, dev["udid"], runtime))
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          candidates.sort(reverse=True)
+          _, _, name, udid, runtime = candidates[0]
+          print(f"{udid}|{name}|{runtime}")
+          PY
+          )"
+          SIM_UDID="${SIM_INFO%%|*}"
+          REST="${SIM_INFO#*|}"
+          SIM_NAME="${REST%%|*}"
+          SIM_RUNTIME="${REST#*|}"
+          echo "Selected Simulator: $SIM_NAME ($SIM_UDID, $SIM_RUNTIME)"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+          echo "name=$SIM_NAME" >> "$GITHUB_OUTPUT"
+          echo "- **Simulator**: ${SIM_NAME} (\`${SIM_RUNTIME}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run iOS Simulator UI Tests against mock backend
+        working-directory: upstream
+        env:
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          set -euo pipefail
+          LOG_DIR="$GITHUB_WORKSPACE/results"
+          mkdir -p "$LOG_DIR"
+
+          python3 -I Tools/mock-hermes/backend.py --port 19119 --gateway-port 18642 \
+            > "$LOG_DIR/mock-backend.log" 2>&1 &
+          MOCK_PID=$!
+          trap 'kill "$MOCK_PID" 2>/dev/null || true' EXIT
+
+          python3 - <<'PY'
+          import socket, sys, time
+          for port in (19119, 18642):
+              ok = False
+              for _ in range(30):
+                  try:
+                      with socket.create_connection(("127.0.0.1", port), timeout=1):
+                          ok = True
+                          break
+                  except OSError:
+                      time.sleep(0.5)
+              if not ok:
+                  sys.exit(f"Mock service failed to listen on port {port}")
+          print("Mock backend (19119) and gateway (18642) are ready.")
+          PY
+
+          TEST_ARGS=()
+          case "$TEST_SUITE" in
+            smoke)
+              TEST_ARGS+=(
+                "-only-testing:HermesUITests/LaunchAppearanceUITests"
+                "-only-testing:HermesUITests/BotChatCompactUITests"
+              )
+              ;;
+            bot)
+              TEST_ARGS+=(
+                "-only-testing:HermesUITests/BotChatCompactUITests"
+                "-only-testing:HermesUITests/BotQuickActionUITests"
+              )
+              ;;
+            chat)
+              TEST_ARGS+=(
+                "-only-testing:HermesUITests/InboxUITests"
+                "-only-testing:HermesUITests/NewChatComposerUITests"
+              )
+              ;;
+            custom)
+              for item in ${ONLY_TESTING//,/ }; do
+                [ -n "$item" ] && TEST_ARGS+=("-only-testing:$item")
+              done
+              ;;
+            all)
+              ;;
+            *)
+              echo "Unknown test_suite: $TEST_SUITE"
+              exit 2
+              ;;
+          esac
+
+          set +e
+          xcodebuild test \
+            -project Hermes.xcodeproj \
+            -scheme HermesUITests \
+            -configuration Debug \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath "$GITHUB_WORKSPACE/derived-data" \
+            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/source-packages" \
+            -resultBundlePath "$LOG_DIR/HermesUITests.xcresult" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            "${TEST_ARGS[@]}" \
+            > "$LOG_DIR/xcodebuild.log" 2>&1
+          STATUS=$?
+          set -e
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Test Output Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "(Test Case .* (passed|failed)|TEST (SUCCEEDED|FAILED)|Executed [0-9]+ test)" "$LOG_DIR/xcodebuild.log" | tail -n 80 >> "$GITHUB_STEP_SUMMARY" || tail -n 60 "$LOG_DIR/xcodebuild.log" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$STATUS" -ne 0 ]; then
+            echo "=== Tail of xcodebuild.log ==="
+            tail -n 120 "$LOG_DIR/xcodebuild.log"
+            echo "=== Tail of mock-backend.log ==="
+            tail -n 60 "$LOG_DIR/mock-backend.log"
+          fi
+          exit "$STATUS"
+
+      - name: Upload simulator test artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-simulator-test-results
+          path: results
+          retention-days: 7
