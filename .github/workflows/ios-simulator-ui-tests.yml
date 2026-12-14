@@ -138,6 +138,7 @@ jobs:
             python3 Scripts/prepare-hermesnext.py
             python3 Scripts/apply-hermesnext-customizations.py --report "$GITHUB_WORKSPACE/build-meta/overlays.json"
           fi
+          cp -v "$GITHUB_WORKSPACE/lab/uitests/"*.swift UITests/
           xcodegen generate
 
       - name: Select iPhone 14 Pro Max Simulator
@@ -192,6 +193,7 @@ jobs:
               HermesUITests/NewChatComposerUITests
               HermesUITests/NativeNavigationUITests
               HermesUITests/ToolbarButtonsUITests
+              HermesUITests/HermesNextSuite01To03UITests
             rerun7_tests: >-
               HermesUITests/BotChatCompactUITests
               HermesUITests/GatewayRelayUITests
@@ -218,6 +220,7 @@ jobs:
               HermesUITests/BotQuickActionUITests
               HermesUITests/GatewayRelayUITests
               HermesUITests/GatewaySwitcherUITests
+              HermesUITests/HermesNextSuite04To06UITests
             rerun7_tests: >-
               HermesUITests/RequestCardUITests
             rerun_flags_tests: >-
@@ -237,6 +240,7 @@ jobs:
               HermesUITests/ChatRestProblemsUITests
               HermesUITests/FileProblemsUITests
               HermesUITests/ProblemViewsUITests
+              HermesUITests/HermesNextSuite07To09UITests
             rerun7_tests: ""
             rerun_flags_tests: >-
               HermesUITests/ChatRestProblemsUITests
@@ -248,6 +252,7 @@ jobs:
               HermesUITests/VoiceUITests
               HermesUITests/VoiceOverFocusUITests
               HermesUITests/DuoLayoutUITests
+              HermesUITests/HermesNextSuite10UITests
             rerun7_tests: >-
               HermesUITests/WidgetsUITests
               HermesUITests/WidgetGalleryUITests
@@ -333,7 +338,9 @@ jobs:
           RERUN_FLAGS_TESTS: ${{ matrix.rerun_flags_tests }}
           XCTESTRUN_PATH: ${{ steps.unpack.outputs.xctestrun }}
           PYTHONUNBUFFERED: '1'
-        run: python3 -u lab/scripts/ui_test_runner.py
+        run: |
+          cp -v "$GITHUB_WORKSPACE/lab/uitests/"*.swift "$GITHUB_WORKSPACE/upstream/UITests/"
+          python3 -u lab/scripts/ui_test_runner.py
 
       - name: Upload shard logs and screenshots
         if: always() && steps.guard.outputs.run == 'true'
