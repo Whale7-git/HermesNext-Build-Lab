@@ -54,7 +54,7 @@ env:
 jobs:
   mock-gateway-tests:
     name: Mock Gateway Python Tests
-    if: env.RUN_UNIT_TESTS == 'true'
+    if: inputs.run_unit_tests == true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -72,7 +72,7 @@ jobs:
 
   relay-tests:
     name: Relay Typecheck & Tests
-    if: env.RUN_UNIT_TESTS == 'true'
+    if: inputs.run_unit_tests == true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
