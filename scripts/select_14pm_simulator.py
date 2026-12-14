@@ -54,12 +54,16 @@ def main():
                 dt_id = dt["identifier"]
                 break
         if dt_id:
-            target_udid = subprocess.check_output(
-                ["xcrun", "simctl", "create", "iPhone 14 Pro Max", dt_id, newest_rt],
-                text=True,
-            ).strip()
-            target_name = "iPhone 14 Pro Max"
-            target_runtime = newest_rt
+            try:
+                target_udid = subprocess.check_output(
+                    ["xcrun", "simctl", "create", "iPhone 14 Pro Max", dt_id, newest_rt],
+                    text=True,
+                    stderr=subprocess.STDOUT,
+                ).strip()
+                target_name = "iPhone 14 Pro Max"
+                target_runtime = newest_rt
+            except subprocess.CalledProcessError as exc:
+                print(f"Note: simctl create iPhone 14 Pro Max failed ({exc.output.strip()}), falling back to available Pro Max")
 
     # 3. Fallback to any Pro Max if device type is unavailable on runner
     if not target_udid:
@@ -86,6 +90,10 @@ def main():
     )
     subprocess.run(
         ["xcrun", "simctl", "spawn", target_udid, "defaults", "write", "Apple Global Domain", "AppleLocale", "-string", "zh_CN"],
+        check=False,
+    )
+    subprocess.run(
+        ["xcrun", "simctl", "spawn", target_udid, "launchctl", "kickstart", "-k", "system/com.apple.SpringBoard"],
         check=False,
     )
 

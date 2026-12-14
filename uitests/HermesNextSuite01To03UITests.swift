@@ -12,8 +12,8 @@ final class HermesNextSuite01To03UITests: HermesNextUITestBase {
         waitForConnectedRoot(in: app)
         if openSettings(in: app) {
             attachScreenshot("suite01-settings")
-            XCTAssertFalse(app.staticTexts["Check for Updates"].exists, "Sparkle updater should be disabled in HermesNext")
-            XCTAssertFalse(app.staticTexts["iCloud Sync"].exists, "iCloud KV Sync should be disabled in HermesNext")
+            XCTAssertFalse(app.staticTexts["Check for Updates"].exists || app.staticTexts["检查更新"].exists, "Sparkle updater should be disabled in HermesNext")
+            XCTAssertFalse(app.staticTexts["iCloud Sync"].exists || app.staticTexts["iCloud 同步"].exists, "iCloud KV Sync should be disabled in HermesNext")
             assertNoRawLocalizationKeys(in: app, context: "Suite01 Settings")
         }
     }

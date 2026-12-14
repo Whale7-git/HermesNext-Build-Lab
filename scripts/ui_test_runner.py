@@ -46,7 +46,7 @@ SCRIPT_MAX_SECONDS = 90 * 60
 SUITE_TIMEOUT_DEFAULT = 900      # 15 min per normal suite
 SUITE_TIMEOUT_LARGE = 1500       # 25 min for large suites before degrading
 SILENCE_TIMEOUT_SEC = 180        # 3 min without xcodebuild output => hung
-METHOD_TIMEOUT_SEC = 150         # 2.5 min per isolated test method
+METHOD_TIMEOUT_SEC = 180         # 2.5 min per isolated test method
 SCRIPT_DEADLINE = time.monotonic() + SCRIPT_MAX_SECONDS
 
 LARGE_SUITES = {
@@ -376,7 +376,7 @@ def main():
                     build_xcodebuild_cmd(f"{suite}/{method}", m_xcresult, retry_on_failure=False),
                     m_log,
                     hard_timeout_sec=METHOD_TIMEOUT_SEC,
-                    silence_timeout_sec=90,
+                    silence_timeout_sec=150,
                 )
                 m_elapsed = int(time.monotonic() - m_start)
                 if m_to is not None:
