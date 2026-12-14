@@ -9,13 +9,14 @@ on:
         default: 'main'
         type: string
       test_suite:
-        description: 'Test scope: all (full 4-shard UI), rerun7 (4-shard remaining 7 files), smoke, bot, chat, custom'
+        description: 'Test scope: all (full 4-shard UI), rerun7 (remaining 7), rerun_flags (7 flag-dependent suites), smoke, bot, chat, custom'
         required: false
         default: 'all'
         type: choice
         options:
           - all
           - rerun7
+          - rerun_flags
           - smoke
           - bot
           - chat
@@ -40,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-sim-ui-${{ github.ref }}
+  group: ios-sim-ui-${{ github.ref }}-${{ inputs.test_suite || 'all' }}
   cancel-in-progress: true
 
 env:
@@ -176,6 +177,9 @@ jobs:
               HermesUITests/GatewayRelayUITests
               HermesUITests/GatewaySwitcherUITests
               HermesUITests/ProcessesUITests
+            rerun_flags_tests: >-
+              HermesUITests/BotChatCompactUITests
+              HermesUITests/GatewayRelayUITests
           - shard: shard-2-bot-gateway
             label: Shard 2
             tests: >-
@@ -187,6 +191,8 @@ jobs:
               HermesUITests/ProcessesUITests
             rerun7_tests: >-
               HermesUITests/RequestCardUITests
+            rerun_flags_tests: >-
+              HermesUITests/IndicatorsUITests
           - shard: shard-3-problems-widgets
             label: Shard 3
             tests: >-
@@ -201,6 +207,10 @@ jobs:
               HermesUITests/WidgetsUITests
             rerun7_tests: >-
               HermesUITests/WidgetsUITests
+            rerun_flags_tests: >-
+              HermesUITests/RowCountUITests
+              HermesUITests/GroupChatUITests
+              HermesUITests/ChatRestProblemsUITests
           - shard: shard-4-voice-duo
             label: Shard 4
             tests: >-
@@ -210,11 +220,13 @@ jobs:
               HermesUITests/IPhoneDuoUITests
             rerun7_tests: >-
               HermesUITests/WidgetGalleryUITests
+            rerun_flags_tests: >-
+              HermesUITests/VoiceOverFocusUITests
     steps:
       - name: Skip non-primary shards for targeted suites
         id: guard
         run: |
-          if [ "$TEST_SUITE" != "all" ] && [ "$TEST_SUITE" != "rerun7" ] && [ "${{ matrix.shard }}" != "shard-1-core-chat" ]; then
+          if [ "$TEST_SUITE" != "all" ] && [ "$TEST_SUITE" != "rerun7" ] && [ "$TEST_SUITE" != "rerun_flags" ] && [ "${{ matrix.shard }}" != "shard-1-core-chat" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -327,6 +339,7 @@ jobs:
           SHARD_NAME: ${{ matrix.shard }}
           SHARD_TESTS: ${{ matrix.tests }}
           RERUN7_TESTS: ${{ matrix.rerun7_tests }}
+          RERUN_FLAGS_TESTS: ${{ matrix.rerun_flags_tests }}
           PYTHONUNBUFFERED: '1'
         run: |
           set -euo pipefail
@@ -356,6 +369,7 @@ jobs:
           ONLY_TESTING = os.environ.get("ONLY_TESTING", "")
           SHARD_TESTS = os.environ["SHARD_TESTS"]
           RERUN7_TESTS = os.environ["RERUN7_TESTS"]
+          RERUN_FLAGS_TESTS = os.environ["RERUN_FLAGS_TESTS"]
           STEP_SUMMARY = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
 
           SCRIPT_MAX_SECONDS = 150 * 60  # 150 minutes hard cap (< 300m job timeout)
@@ -377,6 +391,8 @@ jobs:
               suites = SHARD_TESTS.split()
           elif TEST_SUITE == "rerun7":
               suites = RERUN7_TESTS.split()
+          elif TEST_SUITE == "rerun_flags":
+              suites = RERUN_FLAGS_TESTS.split()
           elif TEST_SUITE == "smoke":
               suites = [
                   "HermesUITests/LaunchAppearanceUITests",
@@ -402,9 +418,20 @@ jobs:
 
           print(f"=== Planned suites ({len(suites)}): {', '.join(suites)} ===", flush=True)
 
+          SUITE_BACKEND_ARGS = {
+              "BotChatCompactUITests": ["--session-relay"],
+              "GatewayRelayUITests": ["--session-relay"],
+              "ChatRestProblemsUITests": ["--prompt-shape", "events"],
+              "GroupChatUITests": ["--group-counts"],
+              "IndicatorsUITests": ["--hermes-version", "0.23.4", "--session-authority"],
+              "RowCountUITests": ["--group-counts", "--quiet-world"],
+              "VoiceOverFocusUITests": ["--long-chat"],
+          }
+
           mock_proc = None
           mock_log_file = None
           mock_log_path = LOG_DIR / "mock-backend.log"
+          current_backend_args = None
 
           def stop_mock_backend():
               global mock_proc, mock_log_file
@@ -436,16 +463,18 @@ jobs:
                       return False
               return True
 
-          def start_mock_backend(reason="initial"):
-              global mock_proc, mock_log_file
+          def start_mock_backend(extra_args=None, reason="initial"):
+              global mock_proc, mock_log_file, current_backend_args
+              extra = list(extra_args or [])
               stop_mock_backend()
+              argv_list = ["Tools/mock-hermes/backend.py", "--port", "19119", "--gateway-port", "18642"] + extra
               mock_log_file = open(mock_log_path, "a", encoding="utf-8", errors="replace")
-              mock_log_file.write(f"\n===== MOCK BACKEND START ({reason}) @ {time.strftime('%H:%M:%S')} =====\n")
+              mock_log_file.write(f"\n===== MOCK BACKEND START ({reason}, args={extra}) @ {time.strftime('%H:%M:%S')} =====\n")
               mock_log_file.flush()
               bootstrap = (
                   'import runpy, socket, sys; '
                   'socket.getfqdn = lambda name="": "localhost"; '
-                  'sys.argv = ["Tools/mock-hermes/backend.py", "--port", "19119", "--gateway-port", "18642"]; '
+                  f'sys.argv = {argv_list!r}; '
                   'runpy.run_path("Tools/mock-hermes/backend.py", run_name="__main__")'
               )
               mock_proc = subprocess.Popen(
@@ -456,7 +485,8 @@ jobs:
               )
               for _ in range(90):
                   if ports_alive():
-                      print(f"Mock backend (19119) and gateway (18642) are ready ({reason}).", flush=True)
+                      current_backend_args = extra
+                      print(f"Mock backend (19119) and gateway (18642) are ready ({reason}, extra_args={extra}).", flush=True)
                       return
                   if mock_proc.poll() is not None:
                       print("=== mock-backend.log (process exited early) ===", flush=True)
@@ -469,8 +499,9 @@ jobs:
 
           def ensure_mock_backend(suite_label):
               global mock_log_file
-              if mock_proc is None or mock_proc.poll() is not None or not ports_alive():
-                  start_mock_backend(reason=f"restart-before-{suite_label}")
+              needed_args = SUITE_BACKEND_ARGS.get(suite_label, [])
+              if mock_proc is None or mock_proc.poll() is not None or not ports_alive() or current_backend_args != needed_args:
+                  start_mock_backend(extra_args=needed_args, reason=f"suite-{suite_label}")
               else:
                   if mock_log_file is not None:
                       mock_log_file.write(f"\n----- SUITE: {suite_label} @ {time.strftime('%H:%M:%S')} -----\n")
@@ -581,8 +612,7 @@ jobs:
               print(tail_file(build_log, 80), flush=True)
               sys.exit(b_rc or 1)
 
-          # 2. Start mock backend
-          start_mock_backend(reason="initial")
+          # 2. Mock backend is started per suite with suite-specific CLI flags
 
           # 3. Execute each suite independently with per-file timeout & real-time output
           all_summary_lines = []
