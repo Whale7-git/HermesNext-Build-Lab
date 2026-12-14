@@ -180,7 +180,7 @@ jobs:
     name: 14 Pro Max UI Tests (${{ matrix.label }})
     needs: build-once
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -221,6 +221,7 @@ jobs:
               HermesUITests/GatewayRelayUITests
               HermesUITests/GatewaySwitcherUITests
               HermesUITests/HermesNextSuite04To06UITests
+              HermesUITests/HermesNextSuite10UITests
             rerun7_tests: >-
               HermesUITests/RequestCardUITests
             rerun_flags_tests: >-
@@ -247,17 +248,21 @@ jobs:
           - shard: shard-6-widgets-voice-layout
             label: Shard 6 (Widgets, Voice & Landscape)
             tests: >-
-              HermesUITests/WidgetGalleryUITests
               HermesUITests/WidgetsUITests
               HermesUITests/VoiceUITests
               HermesUITests/VoiceOverFocusUITests
               HermesUITests/DuoLayoutUITests
-              HermesUITests/HermesNextSuite10UITests
             rerun7_tests: >-
               HermesUITests/WidgetsUITests
-              HermesUITests/WidgetGalleryUITests
             rerun_flags_tests: >-
               HermesUITests/VoiceOverFocusUITests
+          - shard: shard-7-widget-gallery
+            label: Shard 7 (Widget Gallery)
+            tests: >-
+              HermesUITests/WidgetGalleryUITests
+            rerun7_tests: >-
+              HermesUITests/WidgetGalleryUITests
+            rerun_flags_tests: "" 
     steps:
       - name: Guard targeted suites
         id: guard

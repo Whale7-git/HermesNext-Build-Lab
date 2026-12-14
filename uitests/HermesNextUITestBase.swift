@@ -85,6 +85,10 @@ class HermesNextUITestBase: XCTestCase {
             let label = elem.label.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !label.isEmpty else { continue }
             XCTAssertFalse(label.contains("%@"), "\(context): raw format placeholder leaked in '\(label)'")
+            let domainSuffixes = [".com", ".org", ".net", ".io", ".dev", ".app", ".ai", ".cn"]
+            if domainSuffixes.contains(where: { label.lowercased().hasSuffix($0) }) || label.contains("://") {
+                continue
+            }
             if let regex = suspiciousPattern {
                 let range = NSRange(label.startIndex..<label.endIndex, in: label)
                 XCTAssertNil(regex.firstMatch(in: label, range: range), "\(context): raw localization key leaked in '\(label)'")

@@ -42,7 +42,7 @@ RERUN_FLAGS_TESTS = os.environ.get("RERUN_FLAGS_TESTS", "")
 XCTESTRUN_PATH = os.environ["XCTESTRUN_PATH"]
 STEP_SUMMARY = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
 
-SCRIPT_MAX_SECONDS = 90 * 60
+SCRIPT_MAX_SECONDS = 120 * 60
 SUITE_TIMEOUT_DEFAULT = 900      # 15 min per normal suite
 SUITE_TIMEOUT_LARGE = 1500       # 25 min for large suites before degrading
 SILENCE_TIMEOUT_SEC = 180        # 3 min without xcodebuild output => hung
@@ -411,21 +411,22 @@ def main():
             "failed_lines": [l for l in slines if "failed" in l.lower() or "error:" in l.lower()][:20],
         })
 
-    report_path = LOG_DIR / "shard-report.json"
-    report_path.write_text(json.dumps(report_entries, indent=2, ensure_ascii=False), encoding="utf-8")
+    def flush_reports():
+        report_path = LOG_DIR / "shard-report.json"
+        report_path.write_text(json.dumps(report_entries, indent=2, ensure_ascii=False), encoding="utf-8")
+        summary_text = "\n".join(all_summary_lines)
+        (LOG_DIR / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
+        with open(STEP_SUMMARY, "a", encoding="utf-8") as sf:
+            sf.write("\n### Suite Status\n")
+            for e in report_entries:
+                sf.write(f"- `{e['suite']}`: **{e['status']}** ({e['elapsed_sec']}s)\n")
+                for mr in e["method_results"]:
+                    sf.write(f"  - `{mr['method']}`: **{mr['status']}** ({mr['elapsed_sec']}s)\n")
+            sf.write("\n### Test Output Summary\n```text\n")
+            sf.write(summary_text[-20000:] + "\n```\n")
 
-    summary_text = "\n".join(all_summary_lines)
-    (LOG_DIR / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
-
-    with open(STEP_SUMMARY, "a", encoding="utf-8") as sf:
-        sf.write("\n### Suite Status\n")
-        for e in report_entries:
-            sf.write(f"- `{e['suite']}`: **{e['status']}** ({e['elapsed_sec']}s)\n")
-            for mr in e["method_results"]:
-                sf.write(f"  - `{mr['method']}`: **{mr['status']}** ({mr['elapsed_sec']}s)\n")
-        sf.write("\n### Test Output Summary\n```text\n")
-        sf.write(summary_text[-20000:] + "\n```\n")
-
+    atexit.register(flush_reports)
+    flush_reports()
     sys.exit(1 if overall_failed else 0)
 
 

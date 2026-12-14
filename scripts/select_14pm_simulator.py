@@ -81,21 +81,9 @@ def main():
     if not target_udid:
         sys.exit("Unable to locate or create an iPhone 14 Pro Max simulator")
 
-    # Boot & apply Simplified Chinese locale
+    # Boot simulator in default English locale (upstream suites expect English; HermesNextSuite* sets zh-Hans per-app)
     subprocess.run(["xcrun", "simctl", "boot", target_udid], check=False)
     subprocess.run(["xcrun", "simctl", "bootstatus", target_udid, "-b"], check=True)
-    subprocess.run(
-        ["xcrun", "simctl", "spawn", target_udid, "defaults", "write", "Apple Global Domain", "AppleLanguages", "-array", "zh-Hans"],
-        check=False,
-    )
-    subprocess.run(
-        ["xcrun", "simctl", "spawn", target_udid, "defaults", "write", "Apple Global Domain", "AppleLocale", "-string", "zh_CN"],
-        check=False,
-    )
-    subprocess.run(
-        ["xcrun", "simctl", "spawn", target_udid, "launchctl", "kickstart", "-k", "system/com.apple.SpringBoard"],
-        check=False,
-    )
 
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
