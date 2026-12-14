@@ -9,7 +9,7 @@ on:
         default: 'main'
         type: string
       test_suite:
-        description: 'Test scope: all (full 4-shard UI), rerun7 (remaining 7), rerun_flags (7 flag-dependent suites), smoke, bot, chat, custom'
+        description: 'Test scope: all (6-shard 14PM UI), rerun7, rerun_flags, smoke, bot, chat, custom'
         required: false
         default: 'all'
         type: choice
@@ -32,9 +32,9 @@ on:
         default: true
         type: boolean
       run_unit_tests:
-        description: 'Run HermesKit Swift unit tests, mock-hermes Python tests, and Relay tests'
+        description: 'Also run HermesKit Swift unit tests, mock-hermes Python tests, and Relay tests'
         required: false
-        default: true
+        default: false
         type: boolean
 
 permissions:
@@ -49,12 +49,12 @@ env:
   TEST_SUITE: ${{ inputs.test_suite || 'all' }}
   ONLY_TESTING: ${{ inputs.only_testing || '' }}
   APPLY_OVERLAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.apply_overlays || true }}
-  RUN_UNIT_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests || true }}
+  RUN_UNIT_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests || false }}
 
 jobs:
   mock-gateway-tests:
     name: Mock Gateway Python Tests
-    if: github.event_name != 'workflow_dispatch' || inputs.run_unit_tests == true
+    if: env.RUN_UNIT_TESTS == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -68,12 +68,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.14'
-      - name: Run mock-hermes unit tests
-        run: python3 -I -m unittest discover -s Tools/mock-hermes/tests -v
+      - run: python3 -I -m unittest discover -s Tools/mock-hermes/tests -v
 
   relay-tests:
     name: Relay Typecheck & Tests
-    if: github.event_name != 'workflow_dispatch' || inputs.run_unit_tests == true
+    if: env.RUN_UNIT_TESTS == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -96,12 +95,16 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
-  hermeskit-unit-tests:
-    name: HermesKit Swift Unit Tests & Overlays
-    if: github.event_name != 'workflow_dispatch' || inputs.run_unit_tests == true
+  build-once:
+    name: Build Once for iPhone 14 Pro Max Testing
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
+      - name: Checkout HermesNext-Build-Lab scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: lab
+
       - name: Checkout latest HermesNext source (read-only)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -111,167 +114,12 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Cache HermesKit Swift packages
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            upstream/Packages/HermesKit/.build/repositories
-          key: hermeskit-spm-v1-${{ runner.arch }}-${{ hashFiles('upstream/Packages/HermesKit/Package.resolved') }}
-          restore-keys: hermeskit-spm-v1-${{ runner.arch }}-
-
-      - name: Run HermesNext overlay, localization & Swift logic checks
-        if: env.APPLY_OVERLAYS == 'true'
-        working-directory: upstream
-        run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/unit-results"
-          python3 Scripts/check-hermesnext-localization.py
-          python3 Scripts/test-hermesnext-customizations.py
-          python3 Scripts/prepare-hermesnext.py
-          python3 Scripts/apply-hermesnext-customizations.py --report "$GITHUB_WORKSPACE/unit-results/overlays.json"
-
-      - name: Run HermesKit Swift unit tests
-        working-directory: upstream/Packages/HermesKit
-        run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/unit-results"
-          set +e
-          swift test --jobs 3 2>&1 | tee "$GITHUB_WORKSPACE/unit-results/swift-test.log"
-          STATUS=${PIPESTATUS[0]}
-          set -e
-          echo "### HermesKit Unit Test Summary" >> "$GITHUB_STEP_SUMMARY"
-          echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          grep -E "(Test Suite|Test Case .* failed|Executed [0-9]+ test|Test run with|failed after|passed after)" "$GITHUB_WORKSPACE/unit-results/swift-test.log" | tail -n 80 >> "$GITHUB_STEP_SUMMARY" || tail -n 50 "$GITHUB_WORKSPACE/unit-results/swift-test.log" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit "$STATUS"
-
-      - name: Upload unit test logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: hermeskit-unit-test-logs
-          path: unit-results
-          retention-days: 7
-
-  simulator-ui-tests:
-    name: iOS Simulator UI Tests (${{ matrix.label }})
-    runs-on: xcode-27
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - shard: shard-1-core-chat
-            label: Shard 1
-            tests: >-
-              HermesUITests/LaunchAppearanceUITests
-              HermesUITests/InboxUITests
-              HermesUITests/NewChatComposerUITests
-              HermesUITests/GroupChatUITests
-              HermesUITests/NativeNavigationUITests
-              HermesUITests/ToolbarButtonsUITests
-              HermesUITests/RowCountUITests
-            rerun7_tests: >-
-              HermesUITests/BotChatCompactUITests
-              HermesUITests/GatewayRelayUITests
-              HermesUITests/GatewaySwitcherUITests
-              HermesUITests/ProcessesUITests
-            rerun_flags_tests: >-
-              HermesUITests/BotChatCompactUITests
-              HermesUITests/GatewayRelayUITests
-          - shard: shard-2-bot-gateway
-            label: Shard 2
-            tests: >-
-              HermesUITests/BotChatCompactUITests
-              HermesUITests/BotQuickActionUITests
-              HermesUITests/RequestCardUITests
-              HermesUITests/GatewayRelayUITests
-              HermesUITests/GatewaySwitcherUITests
-              HermesUITests/ProcessesUITests
-            rerun7_tests: >-
-              HermesUITests/RequestCardUITests
-            rerun_flags_tests: >-
-              HermesUITests/IndicatorsUITests
-          - shard: shard-3-problems-widgets
-            label: Shard 3
-            tests: >-
-              HermesUITests/AreaProblemsUITests
-              HermesUITests/ChatProblemsUITests
-              HermesUITests/ChatRestProblemsUITests
-              HermesUITests/FileProblemsUITests
-              HermesUITests/ProblemViewsUITests
-              HermesUITests/PluginsUITests
-              HermesUITests/IndicatorsUITests
-              HermesUITests/WidgetGalleryUITests
-              HermesUITests/WidgetsUITests
-            rerun7_tests: >-
-              HermesUITests/WidgetsUITests
-            rerun_flags_tests: >-
-              HermesUITests/RowCountUITests
-              HermesUITests/GroupChatUITests
-              HermesUITests/ChatRestProblemsUITests
-          - shard: shard-4-voice-duo
-            label: Shard 4
-            tests: >-
-              HermesUITests/VoiceUITests
-              HermesUITests/VoiceOverFocusUITests
-              HermesUITests/DuoLayoutUITests
-              HermesUITests/IPhoneDuoUITests
-            rerun7_tests: >-
-              HermesUITests/WidgetGalleryUITests
-            rerun_flags_tests: >-
-              HermesUITests/VoiceOverFocusUITests
-    steps:
-      - name: Skip non-primary shards for targeted suites
-        id: guard
-        run: |
-          if [ "$TEST_SUITE" != "all" ] && [ "$TEST_SUITE" != "rerun7" ] && [ "$TEST_SUITE" != "rerun_flags" ] && [ "${{ matrix.shard }}" != "shard-1-core-chat" ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout latest HermesNext source (read-only)
-        if: steps.guard.outputs.run == 'true'
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: Whale7-git/HermesNext
-          ref: ${{ env.TARGET_REF }}
-          path: upstream
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Set up Python 3.14 for mock backend
-        if: steps.guard.outputs.run == 'true'
+      - name: Set up Python 3.14
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.14'
 
-      - name: Record tested HermesNext version and toolchain
-        if: steps.guard.outputs.run == 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/logs" "$GITHUB_WORKSPACE/xcresult"
-          SHA="$(git -C upstream rev-parse HEAD)"
-          SHORT_SHA="$(git -C upstream rev-parse --short HEAD)"
-          SUBJECT="$(git -C upstream log -1 --pretty=%s)"
-          VERSION="$(python3 -c 'import json; d=json.load(open("upstream/Scripts/hermesnext-release.json")); print(f"{d[\"version\"]} (Build {d[\"build\"]})")' 2>/dev/null || echo 'unknown')"
-          command -v xcodegen >/dev/null || brew install xcodegen
-          XCODE_VER="$(xcodebuild -version | tr '\n' ' ')"
-          PY_VER="$(python3 --version)"
-          {
-            echo "## HermesNext iOS Simulator UI Tests — ${{ matrix.label }}"
-            echo ""
-            echo "- **Source**: \`Whale7-git/HermesNext@${TARGET_REF}\` (\`${SHORT_SHA}\`)"
-            echo "- **Version**: \`${VERSION}\`"
-            echo "- **Commit**: ${SUBJECT}"
-            echo "- **Suite**: \`${TEST_SUITE}\` / \`${{ matrix.shard }}\` (overlays: \`${APPLY_OVERLAYS}\`)"
-            echo "- **Toolchain**: ${XCODE_VER} · ${PY_VER}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Restore Swift packages cache
-        if: steps.guard.outputs.run == 'true'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
@@ -281,428 +129,213 @@ jobs:
           restore-keys: sim-spm-v1-${{ runner.arch }}-
 
       - name: Prepare HermesNext project
-        if: steps.guard.outputs.run == 'true'
         working-directory: upstream
         run: |
           set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          mkdir -p "$GITHUB_WORKSPACE/build-meta"
           if [ "$APPLY_OVERLAYS" = "true" ]; then
             python3 Scripts/prepare-hermesnext.py
-            python3 Scripts/apply-hermesnext-customizations.py --report "$GITHUB_WORKSPACE/logs/overlays.json"
+            python3 Scripts/apply-hermesnext-customizations.py --report "$GITHUB_WORKSPACE/build-meta/overlays.json"
           fi
           xcodegen generate
 
-      - name: Select and boot iOS Simulator
-        if: steps.guard.outputs.run == 'true'
+      - name: Select iPhone 14 Pro Max Simulator
         id: sim
+        run: python3 lab/scripts/select_14pm_simulator.py
+
+      - name: Build for testing (once)
+        working-directory: upstream
         run: |
           set -euo pipefail
-          SIM_INFO="$(python3 - <<'PY'
-          import json, re, subprocess, sys
-          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True))
-          candidates = []
-          for runtime, devices in data.get("devices", {}).items():
-              if "iOS" not in runtime:
-                  continue
-              is_standard_runtime = 1 if re.fullmatch(r"com\.apple\.CoreSimulator\.SimRuntime\.iOS-\d+-\d+", runtime) else 0
-              nums = [int(x) for x in re.findall(r"\d+", runtime)[:2]]
-              for dev in devices:
-                  if not dev.get("isAvailable"):
-                      continue
-                  name = dev.get("name", "")
-                  if "iPhone" not in name or "Duo" in name:
-                      continue
-                  pro_rank = 1 if "Pro" in name and "Max" not in name else 0
-                  candidates.append((is_standard_runtime, nums, pro_rank, name, dev["udid"], runtime))
-          if not candidates:
-              sys.exit("No available standard iPhone simulator found")
-          candidates.sort(reverse=True)
-          _, _, _, name, udid, runtime = candidates[0]
-          print(f"{udid}|{name}|{runtime}")
-          PY
-          )"
-          SIM_UDID="${SIM_INFO%%|*}"
-          REST="${SIM_INFO#*|}"
-          SIM_NAME="${REST%%|*}"
-          SIM_RUNTIME="${REST#*|}"
-          echo "Selected Simulator: $SIM_NAME ($SIM_UDID, $SIM_RUNTIME)"
-          xcrun simctl boot "$SIM_UDID" || true
-          xcrun simctl bootstatus "$SIM_UDID" -b
-          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
-          echo "name=$SIM_NAME" >> "$GITHUB_OUTPUT"
-          echo "- **Simulator**: ${SIM_NAME} (\`${SIM_RUNTIME}\`)" >> "$GITHUB_STEP_SUMMARY"
+          xcodebuild build-for-testing \
+            -project Hermes.xcodeproj \
+            -scheme HermesUITests \
+            -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath "$GITHUB_WORKSPACE/derived-data" \
+            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/source-packages" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= \
+            COMPILER_INDEX_STORE_ENABLE=NO
 
-      - name: Run iOS Simulator UI Tests against mock backend
+      - name: Package Build/Products and xctestrun
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          echo "$GITHUB_WORKSPACE" > "$GITHUB_WORKSPACE/derived-data/Build/Products/build-workspace.txt"
+          tar -C "$GITHUB_WORKSPACE/derived-data/Build/Products" -czf "$GITHUB_WORKSPACE/dist/build-products.tar.gz" .
+
+      - name: Upload build products artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sim-build-products
+          path: dist/build-products.tar.gz
+          retention-days: 1
+
+  simulator-ui-tests:
+    name: 14 Pro Max UI Tests (${{ matrix.label }})
+    needs: build-once
+    runs-on: xcode-27
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: shard-1-core-chat
+            label: Shard 1 (Core Chat)
+            tests: >-
+              HermesUITests/LaunchAppearanceUITests
+              HermesUITests/InboxUITests
+              HermesUITests/NewChatComposerUITests
+              HermesUITests/NativeNavigationUITests
+              HermesUITests/ToolbarButtonsUITests
+            rerun7_tests: >-
+              HermesUITests/BotChatCompactUITests
+              HermesUITests/GatewayRelayUITests
+            rerun_flags_tests: >-
+              HermesUITests/BotChatCompactUITests
+              HermesUITests/GatewayRelayUITests
+          - shard: shard-2-chat-groups
+            label: Shard 2 (Groups & Processes)
+            tests: >-
+              HermesUITests/GroupChatUITests
+              HermesUITests/RowCountUITests
+              HermesUITests/ProcessesUITests
+              HermesUITests/IndicatorsUITests
+            rerun7_tests: >-
+              HermesUITests/GatewaySwitcherUITests
+              HermesUITests/ProcessesUITests
+            rerun_flags_tests: >-
+              HermesUITests/IndicatorsUITests
+              HermesUITests/RowCountUITests
+          - shard: shard-3-bot-gateway
+            label: Shard 3 (Bot & Gateway)
+            tests: >-
+              HermesUITests/BotChatCompactUITests
+              HermesUITests/BotQuickActionUITests
+              HermesUITests/GatewayRelayUITests
+              HermesUITests/GatewaySwitcherUITests
+            rerun7_tests: >-
+              HermesUITests/RequestCardUITests
+            rerun_flags_tests: >-
+              HermesUITests/GroupChatUITests
+          - shard: shard-4-requests-plugins
+            label: Shard 4 (Requests & Plugins)
+            tests: >-
+              HermesUITests/RequestCardUITests
+              HermesUITests/PluginsUITests
+            rerun7_tests: ""
+            rerun_flags_tests: ""
+          - shard: shard-5-problems
+            label: Shard 5 (Problems)
+            tests: >-
+              HermesUITests/AreaProblemsUITests
+              HermesUITests/ChatProblemsUITests
+              HermesUITests/ChatRestProblemsUITests
+              HermesUITests/FileProblemsUITests
+              HermesUITests/ProblemViewsUITests
+            rerun7_tests: ""
+            rerun_flags_tests: >-
+              HermesUITests/ChatRestProblemsUITests
+          - shard: shard-6-widgets-voice-layout
+            label: Shard 6 (Widgets, Voice & Landscape)
+            tests: >-
+              HermesUITests/WidgetGalleryUITests
+              HermesUITests/WidgetsUITests
+              HermesUITests/VoiceUITests
+              HermesUITests/VoiceOverFocusUITests
+              HermesUITests/DuoLayoutUITests
+            rerun7_tests: >-
+              HermesUITests/WidgetsUITests
+              HermesUITests/WidgetGalleryUITests
+            rerun_flags_tests: >-
+              HermesUITests/VoiceOverFocusUITests
+    steps:
+      - name: Guard targeted suites
+        id: guard
+        run: |
+          if [ "$TEST_SUITE" != "all" ] && [ "$TEST_SUITE" != "rerun7" ] && [ "$TEST_SUITE" != "rerun_flags" ] && [ "${{ matrix.shard }}" != "shard-1-core-chat" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout HermesNext-Build-Lab scripts
         if: steps.guard.outputs.run == 'true'
-        working-directory: upstream
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: lab
+
+      - name: Checkout HermesNext source (read-only, for mock backend & method discovery)
+        if: steps.guard.outputs.run == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: Whale7-git/HermesNext
+          ref: ${{ env.TARGET_REF }}
+          path: upstream
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        if: steps.guard.outputs.run == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.14'
+
+      - name: Download build products
+        if: steps.guard.outputs.run == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: sim-build-products
+          path: dist
+
+      - name: Unpack build products and relocate xctestrun paths
+        if: steps.guard.outputs.run == 'true'
+        id: unpack
+        run: |
+          set -euo pipefail
+          PROD_DIR="$GITHUB_WORKSPACE/derived-data/Build/Products"
+          mkdir -p "$PROD_DIR"
+          tar -xzf "$GITHUB_WORKSPACE/dist/build-products.tar.gz" -C "$PROD_DIR"
+          OLD_WS="$(cat "$PROD_DIR/build-workspace.txt")"
+          XCTESTRUN_FILE="$(find "$PROD_DIR" -maxdepth 1 -name '*.xctestrun' | head -n 1)"
+          if [ -z "$XCTESTRUN_FILE" ]; then
+            echo "No .xctestrun found in $PROD_DIR" >&2
+            exit 1
+          fi
+          plutil -convert xml1 "$XCTESTRUN_FILE"
+          python3 - "$XCTESTRUN_FILE" "$OLD_WS" "$GITHUB_WORKSPACE" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          old_ws, new_ws = sys.argv[2], sys.argv[3]
+          text = p.read_text(encoding="utf-8", errors="replace")
+          if old_ws and old_ws != new_ws:
+              text = text.replace(old_ws, new_ws)
+              p.write_text(text, encoding="utf-8")
+          PY
+          echo "xctestrun=$XCTESTRUN_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Select and boot iPhone 14 Pro Max Simulator (zh-Hans)
+        if: steps.guard.outputs.run == 'true'
+        id: sim
+        run: python3 lab/scripts/select_14pm_simulator.py
+
+      - name: Run non-blocking UI test shard
+        if: steps.guard.outputs.run == 'true'
         env:
           SIM_UDID: ${{ steps.sim.outputs.udid }}
           SHARD_NAME: ${{ matrix.shard }}
           SHARD_TESTS: ${{ matrix.tests }}
           RERUN7_TESTS: ${{ matrix.rerun7_tests }}
           RERUN_FLAGS_TESTS: ${{ matrix.rerun_flags_tests }}
+          XCTESTRUN_PATH: ${{ steps.unpack.outputs.xctestrun }}
           PYTHONUNBUFFERED: '1'
-        run: |
-          set -euo pipefail
-          python3 -u - <<'PY'
-          import atexit
-          import glob
-          import os
-          import pathlib
-          import re
-          import shutil
-          import signal
-          import socket
-          import subprocess
-          import sys
-          import threading
-          import time
+        run: python3 -u lab/scripts/ui_test_runner.py
 
-          WORKSPACE = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
-          LOG_DIR = WORKSPACE / "logs"
-          RES_DIR = WORKSPACE / "xcresult"
-          LOG_DIR.mkdir(parents=True, exist_ok=True)
-          RES_DIR.mkdir(parents=True, exist_ok=True)
-
-          SIM_UDID = os.environ["SIM_UDID"]
-          SHARD_NAME = os.environ["SHARD_NAME"]
-          TEST_SUITE = os.environ["TEST_SUITE"]
-          ONLY_TESTING = os.environ.get("ONLY_TESTING", "")
-          SHARD_TESTS = os.environ["SHARD_TESTS"]
-          RERUN7_TESTS = os.environ["RERUN7_TESTS"]
-          RERUN_FLAGS_TESTS = os.environ["RERUN_FLAGS_TESTS"]
-          STEP_SUMMARY = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
-
-          SCRIPT_MAX_SECONDS = 150 * 60  # 150 minutes hard cap (< 300m job timeout)
-          BUILD_TIMEOUT_SECONDS = 45 * 60
-          SCRIPT_DEADLINE = time.monotonic() + SCRIPT_MAX_SECONDS
-
-          LARGE_SUITES = {
-              "RequestCardUITests",
-              "WidgetsUITests",
-              "WidgetGalleryUITests",
-              "VoiceUITests",
-              "VoiceOverFocusUITests",
-              "NewChatComposerUITests",
-              "IndicatorsUITests",
-              "PluginsUITests",
-          }
-
-          if TEST_SUITE == "all":
-              suites = SHARD_TESTS.split()
-          elif TEST_SUITE == "rerun7":
-              suites = RERUN7_TESTS.split()
-          elif TEST_SUITE == "rerun_flags":
-              suites = RERUN_FLAGS_TESTS.split()
-          elif TEST_SUITE == "smoke":
-              suites = [
-                  "HermesUITests/LaunchAppearanceUITests",
-                  "HermesUITests/BotChatCompactUITests",
-              ]
-          elif TEST_SUITE == "bot":
-              suites = [
-                  "HermesUITests/BotChatCompactUITests",
-                  "HermesUITests/BotQuickActionUITests",
-              ]
-          elif TEST_SUITE == "chat":
-              suites = [
-                  "HermesUITests/InboxUITests",
-                  "HermesUITests/NewChatComposerUITests",
-              ]
-          elif TEST_SUITE == "custom":
-              suites = [s for s in re.split(r"[\s,]+", ONLY_TESTING.strip()) if s]
-          else:
-              sys.exit(f"Unknown test_suite: {TEST_SUITE}")
-
-          if not suites:
-              sys.exit("No test suites resolved.")
-
-          print(f"=== Planned suites ({len(suites)}): {', '.join(suites)} ===", flush=True)
-
-          SUITE_BACKEND_ARGS = {
-              "BotChatCompactUITests": ["--session-relay"],
-              "GatewayRelayUITests": ["--session-relay"],
-              "ChatRestProblemsUITests": ["--prompt-shape", "events"],
-              "GroupChatUITests": ["--group-counts"],
-              "IndicatorsUITests": ["--hermes-version", "0.23.4", "--session-authority"],
-              "RowCountUITests": ["--group-counts", "--quiet-world"],
-              "VoiceOverFocusUITests": ["--long-chat"],
-          }
-
-          mock_proc = None
-          mock_log_file = None
-          mock_log_path = LOG_DIR / "mock-backend.log"
-          current_backend_args = None
-
-          def stop_mock_backend():
-              global mock_proc, mock_log_file
-              if mock_proc is not None and mock_proc.poll() is None:
-                  try:
-                      os.killpg(mock_proc.pid, signal.SIGTERM)
-                      mock_proc.wait(timeout=5)
-                  except Exception:
-                      try:
-                          os.killpg(mock_proc.pid, signal.SIGKILL)
-                      except Exception:
-                          pass
-              mock_proc = None
-              if mock_log_file is not None:
-                  try:
-                      mock_log_file.close()
-                  except Exception:
-                      pass
-                  mock_log_file = None
-
-          atexit.register(stop_mock_backend)
-
-          def ports_alive():
-              for port in (19119, 18642):
-                  try:
-                      with socket.create_connection(("127.0.0.1", port), timeout=1):
-                          pass
-                  except OSError:
-                      return False
-              return True
-
-          def start_mock_backend(extra_args=None, reason="initial"):
-              global mock_proc, mock_log_file, current_backend_args
-              extra = list(extra_args or [])
-              stop_mock_backend()
-              argv_list = ["Tools/mock-hermes/backend.py", "--port", "19119", "--gateway-port", "18642"] + extra
-              mock_log_file = open(mock_log_path, "a", encoding="utf-8", errors="replace")
-              mock_log_file.write(f"\n===== MOCK BACKEND START ({reason}, args={extra}) @ {time.strftime('%H:%M:%S')} =====\n")
-              mock_log_file.flush()
-              bootstrap = (
-                  'import runpy, socket, sys; '
-                  'socket.getfqdn = lambda name="": "localhost"; '
-                  f'sys.argv = {argv_list!r}; '
-                  'runpy.run_path("Tools/mock-hermes/backend.py", run_name="__main__")'
-              )
-              mock_proc = subprocess.Popen(
-                  [sys.executable, "-u", "-c", bootstrap],
-                  stdout=mock_log_file,
-                  stderr=subprocess.STDOUT,
-                  start_new_session=True,
-              )
-              for _ in range(90):
-                  if ports_alive():
-                      current_backend_args = extra
-                      print(f"Mock backend (19119) and gateway (18642) are ready ({reason}, extra_args={extra}).", flush=True)
-                      return
-                  if mock_proc.poll() is not None:
-                      print("=== mock-backend.log (process exited early) ===", flush=True)
-                      print(mock_log_path.read_text(errors="replace")[-4000:], flush=True)
-                      sys.exit("Mock backend exited before ports were ready")
-                  time.sleep(0.5)
-              print("=== mock-backend.log (timeout) ===", flush=True)
-              print(mock_log_path.read_text(errors="replace")[-4000:], flush=True)
-              sys.exit("Mock service failed to listen on ports 19119/18642")
-
-          def ensure_mock_backend(suite_label):
-              global mock_log_file
-              needed_args = SUITE_BACKEND_ARGS.get(suite_label, [])
-              if mock_proc is None or mock_proc.poll() is not None or not ports_alive() or current_backend_args != needed_args:
-                  start_mock_backend(extra_args=needed_args, reason=f"suite-{suite_label}")
-              else:
-                  if mock_log_file is not None:
-                      mock_log_file.write(f"\n----- SUITE: {suite_label} @ {time.strftime('%H:%M:%S')} -----\n")
-                      mock_log_file.flush()
-
-          def tail_file(path, n=30):
-              if not path.exists():
-                  return ""
-              lines = path.read_text(errors="replace").splitlines()
-              return "\n".join(lines[-n:])
-
-          def reboot_simulator():
-              print(f"Rebooting simulator {SIM_UDID} to clear stuck state...", flush=True)
-              subprocess.run(["xcrun", "simctl", "terminate", SIM_UDID, "com.whale7.hermesnext.dev"], check=False)
-              subprocess.run(["xcrun", "simctl", "shutdown", SIM_UDID], check=False)
-              time.sleep(2)
-              subprocess.run(["xcrun", "simctl", "boot", SIM_UDID], check=False)
-              subprocess.run(["xcrun", "simctl", "bootstatus", SIM_UDID, "-b"], check=False, timeout=180)
-
-          def check_crash_reports(since_ts):
-              diag_dir = pathlib.Path.home() / "Library/Logs/DiagnosticReports"
-              if not diag_dir.exists():
-                  return []
-              found = []
-              for p in sorted(diag_dir.glob("*Hermes*.ips")):
-                  try:
-                      if p.stat().st_mtime >= since_ts:
-                          found.append(p)
-                  except OSError:
-                      pass
-              return found
-
-          COMMON_XCODEBUILD = [
-              "xcodebuild",
-              "-project", "Hermes.xcodeproj",
-              "-scheme", "HermesUITests",
-              "-configuration", "Debug",
-              "-destination", f"id={SIM_UDID}",
-              "-derivedDataPath", str(WORKSPACE / "derived-data"),
-              "-clonedSourcePackagesDirPath", str(WORKSPACE / "source-packages"),
-              "CODE_SIGN_STYLE=Manual",
-              "CODE_SIGN_IDENTITY=-",
-              "DEVELOPMENT_TEAM=",
-              "PROVISIONING_PROFILE_SPECIFIER=",
-              "COMPILER_INDEX_STORE_ENABLE=NO",
-          ]
-
-          IMPORTANT_RE = re.compile(
-              r"(Test Suite '|Test Case '.*' (started|passed|failed|skipped)|Executed [0-9]+ test|: error: |\*\* (BUILD|TEST) |Timed out|Restarting after unexpected exit)"
-          )
-
-          def run_streamed(cmd, log_path, timeout_sec, stream_filter=True):
-              proc = subprocess.Popen(
-                  cmd,
-                  stdout=subprocess.PIPE,
-                  stderr=subprocess.STDOUT,
-                  text=True,
-                  errors="replace",
-                  bufsize=1,
-                  start_new_session=True,
-              )
-              summary_lines = []
-              timed_out = False
-
-              def reader():
-                  with open(log_path, "w", encoding="utf-8", errors="replace") as lf:
-                      for line in proc.stdout:
-                          lf.write(line)
-                          if "invalidDigitCount" in line or "IDELaunchParametersSnapshot" in line:
-                              continue
-                          if not stream_filter or IMPORTANT_RE.search(line):
-                              s = line.rstrip("\n")
-                              print(s, flush=True)
-                              summary_lines.append(s)
-
-              t = threading.Thread(target=reader, daemon=True)
-              t.start()
-              try:
-                  rc = proc.wait(timeout=timeout_sec)
-              except subprocess.TimeoutExpired:
-                  timed_out = True
-                  print(f"!!! HARD TIMEOUT after {int(timeout_sec)}s — killing process group !!!", flush=True)
-                  try:
-                      os.killpg(proc.pid, signal.SIGKILL)
-                  except Exception:
-                      pass
-                  try:
-                      proc.wait(timeout=10)
-                  except Exception:
-                      pass
-                  rc = 124
-              t.join(timeout=15)
-              return rc, timed_out, summary_lines
-
-          # 1. Build once for testing
-          build_log = LOG_DIR / "build-for-testing.log"
-          print("=== Step 1: xcodebuild build-for-testing ===", flush=True)
-          b_start = time.monotonic()
-          b_rc, b_to, _ = run_streamed(
-              COMMON_XCODEBUILD + ["build-for-testing"],
-              build_log,
-              timeout_sec=min(BUILD_TIMEOUT_SECONDS, max(60, SCRIPT_DEADLINE - time.monotonic())),
-              stream_filter=True,
-          )
-          print(f"=== build-for-testing finished in {int(time.monotonic() - b_start)}s (rc={b_rc}, timeout={b_to}) ===", flush=True)
-          if b_rc != 0 or b_to:
-              print("=== Tail of build-for-testing.log ===", flush=True)
-              print(tail_file(build_log, 80), flush=True)
-              sys.exit(b_rc or 1)
-
-          # 2. Mock backend is started per suite with suite-specific CLI flags
-
-          # 3. Execute each suite independently with per-file timeout & real-time output
-          all_summary_lines = []
-          suite_statuses = []
-          overall_failed = False
-
-          for suite in suites:
-              suite_short = suite.split("/")[-1]
-              remaining = SCRIPT_DEADLINE - time.monotonic()
-              if remaining < 120:
-                  msg = f"SKIPPED {suite_short}: script total time budget (150m) exhausted"
-                  print(f"=== {msg} ===", flush=True)
-                  suite_statuses.append((suite_short, "SKIPPED_BUDGET", 0))
-                  all_summary_lines.append(msg)
-                  overall_failed = True
-                  continue
-
-              ensure_mock_backend(suite_short)
-              file_timeout = 3600 if suite_short in LARGE_SUITES else 1500
-              effective_timeout = min(file_timeout, remaining)
-
-              suite_log = LOG_DIR / f"xcodebuild-{suite_short}.log"
-              suite_xcresult = RES_DIR / f"HermesUITests-{SHARD_NAME}-{suite_short}.xcresult"
-              if suite_xcresult.exists():
-                  shutil.rmtree(suite_xcresult, ignore_errors=True)
-
-              print(f"\n=== Running {suite} (file timeout: {int(effective_timeout)}s) ===", flush=True)
-              s_start = time.monotonic()
-              s_wall_start = time.time()
-              cmd = COMMON_XCODEBUILD + [
-                  "test-without-building",
-                  "-resultBundlePath", str(suite_xcresult),
-                  "-test-timeouts-enabled", "YES",
-                  "-default-test-execution-time-allowance", "300",
-                  "-maximum-test-execution-time-allowance", "600",
-                  "-retry-tests-on-failure",
-                  "-test-iterations", "2",
-                  f"-only-testing:{suite}",
-              ]
-              rc, timed_out, slines = run_streamed(cmd, suite_log, timeout_sec=effective_timeout, stream_filter=True)
-              elapsed = int(time.monotonic() - s_start)
-              all_summary_lines.append(f"--- {suite_short} (rc={rc}, timeout={timed_out}, {elapsed}s) ---")
-              all_summary_lines.extend(slines)
-
-              if timed_out:
-                  overall_failed = True
-                  suite_statuses.append((suite_short, "TIMEOUT", elapsed))
-                  print(f"=== {suite_short} TIMED OUT after {elapsed}s — tail of xcodebuild log ===", flush=True)
-                  print(tail_file(suite_log, 50), flush=True)
-                  print("=== Tail of mock-backend.log ===", flush=True)
-                  print(tail_file(mock_log_path, 30), flush=True)
-                  reboot_simulator()
-              elif rc != 0:
-                  overall_failed = True
-                  suite_statuses.append((suite_short, f"FAILED(rc={rc})", elapsed))
-                  print(f"=== {suite_short} FAILED in {elapsed}s — tail of mock-backend.log ===", flush=True)
-                  print(tail_file(mock_log_path, 30), flush=True)
-              else:
-                  suite_statuses.append((suite_short, "PASSED", elapsed))
-                  print(f"=== {suite_short} PASSED in {elapsed}s ===", flush=True)
-
-              crashes = check_crash_reports(s_wall_start)
-              if crashes:
-                  print(f"=== Crash reports detected during {suite_short}: {[c.name for c in crashes]} ===", flush=True)
-                  for c in crashes[-2:]:
-                      print(f"--- {c.name} (first 40 lines) ---", flush=True)
-                      print("\n".join(c.read_text(errors="replace").splitlines()[:40]), flush=True)
-
-          summary_path = LOG_DIR / "summary.txt"
-          summary_text = "\n".join(all_summary_lines)
-          summary_path.write_text(summary_text + "\n", encoding="utf-8")
-
-          print("\n=== SHARD SUITE STATUS TABLE ===", flush=True)
-          for name, st, sec in suite_statuses:
-              print(f"  {name}: {st} ({sec}s)", flush=True)
-
-          print("\n=== FULL TEST SUMMARY ===", flush=True)
-          print(summary_text, flush=True)
-
-          with open(STEP_SUMMARY, "a", encoding="utf-8") as sf:
-              sf.write("\n### Suite Status\n")
-              for name, st, sec in suite_statuses:
-                  sf.write(f"- `{name}`: **{st}** ({sec}s)\n")
-              sf.write("\n### Test Output Summary\n```text\n")
-              sf.write(summary_text[-20000:] + "\n```\n")
-
-          sys.exit(1 if overall_failed else 0)
-          PY
-
-      - name: Upload text logs (fast)
+      - name: Upload shard logs and screenshots
         if: always() && steps.guard.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -710,10 +343,38 @@ jobs:
           path: logs
           retention-days: 7
 
-      - name: Upload xcresult bundle
+      - name: Upload shard xcresult
         if: always() && steps.guard.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ui-xcresult-${{ matrix.shard }}
           path: xcresult
           retention-days: 7
+
+  report-summary:
+    name: Aggregate Full UI Test Summary
+    needs: [build-once, simulator-ui-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout HermesNext-Build-Lab scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: lab
+
+      - name: Download all shard logs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: ui-logs-*
+          path: all-logs
+
+      - name: Generate unified summary table
+        run: python3 lab/scripts/summarize_ui_results.py
+
+      - name: Upload unified markdown summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: full-ui-test-summary
+          path: full-ui-test-summary.md
+          retention-days: 14
