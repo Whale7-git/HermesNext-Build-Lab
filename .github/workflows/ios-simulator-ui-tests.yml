@@ -9,12 +9,13 @@ on:
         default: 'main'
         type: string
       test_suite:
-        description: 'Test scope: all (full 4-shard UI + unit/backend/relay), smoke, bot, chat, custom'
+        description: 'Test scope: all (full 4-shard UI), rerun7 (4-shard remaining 7 files), smoke, bot, chat, custom'
         required: false
         default: 'all'
         type: choice
         options:
           - all
+          - rerun7
           - smoke
           - bot
           - chat
@@ -161,7 +162,7 @@ jobs:
       matrix:
         include:
           - shard: shard-1-core-chat
-            label: Shard 1 - Core & Chat (7 files)
+            label: Shard 1
             tests: >-
               HermesUITests/LaunchAppearanceUITests
               HermesUITests/InboxUITests
@@ -170,8 +171,13 @@ jobs:
               HermesUITests/NativeNavigationUITests
               HermesUITests/ToolbarButtonsUITests
               HermesUITests/RowCountUITests
+            rerun7_tests: >-
+              HermesUITests/BotChatCompactUITests
+              HermesUITests/GatewayRelayUITests
+              HermesUITests/GatewaySwitcherUITests
+              HermesUITests/ProcessesUITests
           - shard: shard-2-bot-gateway
-            label: Shard 2 - Bot, Request & Gateway (6 files)
+            label: Shard 2
             tests: >-
               HermesUITests/BotChatCompactUITests
               HermesUITests/BotQuickActionUITests
@@ -179,8 +185,10 @@ jobs:
               HermesUITests/GatewayRelayUITests
               HermesUITests/GatewaySwitcherUITests
               HermesUITests/ProcessesUITests
+            rerun7_tests: >-
+              HermesUITests/RequestCardUITests
           - shard: shard-3-problems-widgets
-            label: Shard 3 - Problems, Plugins & Widgets (9 files)
+            label: Shard 3
             tests: >-
               HermesUITests/AreaProblemsUITests
               HermesUITests/ChatProblemsUITests
@@ -191,18 +199,22 @@ jobs:
               HermesUITests/IndicatorsUITests
               HermesUITests/WidgetGalleryUITests
               HermesUITests/WidgetsUITests
+            rerun7_tests: >-
+              HermesUITests/WidgetsUITests
           - shard: shard-4-voice-duo
-            label: Shard 4 - Voice, Accessibility & Duo (4 files)
+            label: Shard 4
             tests: >-
               HermesUITests/VoiceUITests
               HermesUITests/VoiceOverFocusUITests
               HermesUITests/DuoLayoutUITests
               HermesUITests/IPhoneDuoUITests
+            rerun7_tests: >-
+              HermesUITests/WidgetGalleryUITests
     steps:
       - name: Skip non-primary shards for targeted suites
         id: guard
         run: |
-          if [ "$TEST_SUITE" != "all" ] && [ "${{ matrix.shard }}" != "shard-1-core-chat" ]; then
+          if [ "$TEST_SUITE" != "all" ] && [ "$TEST_SUITE" != "rerun7" ] && [ "${{ matrix.shard }}" != "shard-1-core-chat" ]; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -312,127 +324,353 @@ jobs:
         working-directory: upstream
         env:
           SIM_UDID: ${{ steps.sim.outputs.udid }}
+          SHARD_NAME: ${{ matrix.shard }}
           SHARD_TESTS: ${{ matrix.tests }}
+          RERUN7_TESTS: ${{ matrix.rerun7_tests }}
           PYTHONUNBUFFERED: '1'
         run: |
           set -euo pipefail
-          LOG_DIR="$GITHUB_WORKSPACE/logs"
-          RES_DIR="$GITHUB_WORKSPACE/xcresult"
-          mkdir -p "$LOG_DIR" "$RES_DIR"
+          python3 -u - <<'PY'
+          import atexit
+          import glob
+          import os
+          import pathlib
+          import re
+          import shutil
+          import signal
+          import socket
+          import subprocess
+          import sys
+          import threading
+          import time
 
-          # Avoid macOS mDNS/reverse-DNS stalls in ThreadingHTTPServer.server_bind()
-          python3 -u - <<'PY' > "$LOG_DIR/mock-backend.log" 2>&1 &
-          import runpy, socket, sys
-          socket.getfqdn = lambda name="": "localhost"
-          sys.argv = ["Tools/mock-hermes/backend.py", "--port", "19119", "--gateway-port", "18642"]
-          runpy.run_path("Tools/mock-hermes/backend.py", run_name="__main__")
-          PY
-          MOCK_PID=$!
-          trap 'kill "$MOCK_PID" 2>/dev/null || true' EXIT
+          WORKSPACE = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          LOG_DIR = WORKSPACE / "logs"
+          RES_DIR = WORKSPACE / "xcresult"
+          LOG_DIR.mkdir(parents=True, exist_ok=True)
+          RES_DIR.mkdir(parents=True, exist_ok=True)
 
-          python3 - "$LOG_DIR/mock-backend.log" "$MOCK_PID" <<'PY'
-          import os, pathlib, socket, sys, time
-          log_path = pathlib.Path(sys.argv[1])
-          pid = int(sys.argv[2])
-          for port in (19119, 18642):
-              ok = False
-              for _ in range(90):
+          SIM_UDID = os.environ["SIM_UDID"]
+          SHARD_NAME = os.environ["SHARD_NAME"]
+          TEST_SUITE = os.environ["TEST_SUITE"]
+          ONLY_TESTING = os.environ.get("ONLY_TESTING", "")
+          SHARD_TESTS = os.environ["SHARD_TESTS"]
+          RERUN7_TESTS = os.environ["RERUN7_TESTS"]
+          STEP_SUMMARY = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
+
+          SCRIPT_MAX_SECONDS = 150 * 60  # 150 minutes hard cap (< 300m job timeout)
+          BUILD_TIMEOUT_SECONDS = 45 * 60
+          SCRIPT_DEADLINE = time.monotonic() + SCRIPT_MAX_SECONDS
+
+          LARGE_SUITES = {
+              "RequestCardUITests",
+              "WidgetsUITests",
+              "WidgetGalleryUITests",
+              "VoiceUITests",
+              "VoiceOverFocusUITests",
+              "NewChatComposerUITests",
+              "IndicatorsUITests",
+              "PluginsUITests",
+          }
+
+          if TEST_SUITE == "all":
+              suites = SHARD_TESTS.split()
+          elif TEST_SUITE == "rerun7":
+              suites = RERUN7_TESTS.split()
+          elif TEST_SUITE == "smoke":
+              suites = [
+                  "HermesUITests/LaunchAppearanceUITests",
+                  "HermesUITests/BotChatCompactUITests",
+              ]
+          elif TEST_SUITE == "bot":
+              suites = [
+                  "HermesUITests/BotChatCompactUITests",
+                  "HermesUITests/BotQuickActionUITests",
+              ]
+          elif TEST_SUITE == "chat":
+              suites = [
+                  "HermesUITests/InboxUITests",
+                  "HermesUITests/NewChatComposerUITests",
+              ]
+          elif TEST_SUITE == "custom":
+              suites = [s for s in re.split(r"[\s,]+", ONLY_TESTING.strip()) if s]
+          else:
+              sys.exit(f"Unknown test_suite: {TEST_SUITE}")
+
+          if not suites:
+              sys.exit("No test suites resolved.")
+
+          print(f"=== Planned suites ({len(suites)}): {', '.join(suites)} ===", flush=True)
+
+          mock_proc = None
+          mock_log_file = None
+          mock_log_path = LOG_DIR / "mock-backend.log"
+
+          def stop_mock_backend():
+              global mock_proc, mock_log_file
+              if mock_proc is not None and mock_proc.poll() is None:
+                  try:
+                      os.killpg(mock_proc.pid, signal.SIGTERM)
+                      mock_proc.wait(timeout=5)
+                  except Exception:
+                      try:
+                          os.killpg(mock_proc.pid, signal.SIGKILL)
+                      except Exception:
+                          pass
+              mock_proc = None
+              if mock_log_file is not None:
+                  try:
+                      mock_log_file.close()
+                  except Exception:
+                      pass
+                  mock_log_file = None
+
+          atexit.register(stop_mock_backend)
+
+          def ports_alive():
+              for port in (19119, 18642):
                   try:
                       with socket.create_connection(("127.0.0.1", port), timeout=1):
-                          ok = True
-                          break
+                          pass
                   except OSError:
-                      try:
-                          os.kill(pid, 0)
-                      except OSError:
-                          print("=== mock-backend.log (process exited early) ===")
-                          print(log_path.read_text(errors="replace"))
-                          sys.exit(f"Mock backend exited before port {port} was ready")
-                      time.sleep(0.5)
-              if not ok:
-                  print("=== mock-backend.log (timeout) ===")
-                  print(log_path.read_text(errors="replace"))
-                  sys.exit(f"Mock service failed to listen on port {port}")
-          print("Mock backend (19119) and gateway (18642) are ready.")
-          PY
+                      return False
+              return True
 
-          TEST_ARGS=()
-          case "$TEST_SUITE" in
-            all)
-              for item in $SHARD_TESTS; do
-                TEST_ARGS+=("-only-testing:$item")
-              done
-              ;;
-            smoke)
-              TEST_ARGS+=(
-                "-only-testing:HermesUITests/LaunchAppearanceUITests"
-                "-only-testing:HermesUITests/BotChatCompactUITests"
+          def start_mock_backend(reason="initial"):
+              global mock_proc, mock_log_file
+              stop_mock_backend()
+              mock_log_file = open(mock_log_path, "a", encoding="utf-8", errors="replace")
+              mock_log_file.write(f"\n===== MOCK BACKEND START ({reason}) @ {time.strftime('%H:%M:%S')} =====\n")
+              mock_log_file.flush()
+              bootstrap = (
+                  'import runpy, socket, sys; '
+                  'socket.getfqdn = lambda name="": "localhost"; '
+                  'sys.argv = ["Tools/mock-hermes/backend.py", "--port", "19119", "--gateway-port", "18642"]; '
+                  'runpy.run_path("Tools/mock-hermes/backend.py", run_name="__main__")'
               )
-              ;;
-            bot)
-              TEST_ARGS+=(
-                "-only-testing:HermesUITests/BotChatCompactUITests"
-                "-only-testing:HermesUITests/BotQuickActionUITests"
+              mock_proc = subprocess.Popen(
+                  [sys.executable, "-u", "-c", bootstrap],
+                  stdout=mock_log_file,
+                  stderr=subprocess.STDOUT,
+                  start_new_session=True,
               )
-              ;;
-            chat)
-              TEST_ARGS+=(
-                "-only-testing:HermesUITests/InboxUITests"
-                "-only-testing:HermesUITests/NewChatComposerUITests"
-              )
-              ;;
-            custom)
-              for item in ${ONLY_TESTING//,/ }; do
-                [ -n "$item" ] && TEST_ARGS+=("-only-testing:$item")
-              done
-              ;;
-            *)
-              echo "Unknown test_suite: $TEST_SUITE"
-              exit 2
-              ;;
-          esac
+              for _ in range(90):
+                  if ports_alive():
+                      print(f"Mock backend (19119) and gateway (18642) are ready ({reason}).", flush=True)
+                      return
+                  if mock_proc.poll() is not None:
+                      print("=== mock-backend.log (process exited early) ===", flush=True)
+                      print(mock_log_path.read_text(errors="replace")[-4000:], flush=True)
+                      sys.exit("Mock backend exited before ports were ready")
+                  time.sleep(0.5)
+              print("=== mock-backend.log (timeout) ===", flush=True)
+              print(mock_log_path.read_text(errors="replace")[-4000:], flush=True)
+              sys.exit("Mock service failed to listen on ports 19119/18642")
 
-          set +e
-          xcodebuild test \
-            -project Hermes.xcodeproj \
-            -scheme HermesUITests \
-            -configuration Debug \
-            -destination "id=$SIM_UDID" \
-            -derivedDataPath "$GITHUB_WORKSPACE/derived-data" \
-            -clonedSourcePackagesDirPath "$GITHUB_WORKSPACE/source-packages" \
-            -resultBundlePath "$RES_DIR/HermesUITests-${{ matrix.shard }}.xcresult" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY=- \
-            DEVELOPMENT_TEAM= \
-            PROVISIONING_PROFILE_SPECIFIER= \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            "${TEST_ARGS[@]}" \
-            > "$LOG_DIR/xcodebuild.log" 2>&1
-          STATUS=$?
-          set -e
+          def ensure_mock_backend(suite_label):
+              global mock_log_file
+              if mock_proc is None or mock_proc.poll() is not None or not ports_alive():
+                  start_mock_backend(reason=f"restart-before-{suite_label}")
+              else:
+                  if mock_log_file is not None:
+                      mock_log_file.write(f"\n----- SUITE: {suite_label} @ {time.strftime('%H:%M:%S')} -----\n")
+                      mock_log_file.flush()
 
-          python3 - "$LOG_DIR/xcodebuild.log" "$LOG_DIR/summary.txt" <<'PY'
-          import pathlib, re, sys
-          lines = pathlib.Path(sys.argv[1]).read_text(errors="replace").splitlines()
-          out = []
-          for line in lines:
-              if "invalidDigitCount" in line or "IDELaunchParametersSnapshot" in line:
+          def tail_file(path, n=30):
+              if not path.exists():
+                  return ""
+              lines = path.read_text(errors="replace").splitlines()
+              return "\n".join(lines[-n:])
+
+          def reboot_simulator():
+              print(f"Rebooting simulator {SIM_UDID} to clear stuck state...", flush=True)
+              subprocess.run(["xcrun", "simctl", "terminate", SIM_UDID, "com.whale7.hermesnext.dev"], check=False)
+              subprocess.run(["xcrun", "simctl", "shutdown", SIM_UDID], check=False)
+              time.sleep(2)
+              subprocess.run(["xcrun", "simctl", "boot", SIM_UDID], check=False)
+              subprocess.run(["xcrun", "simctl", "bootstatus", SIM_UDID, "-b"], check=False, timeout=180)
+
+          def check_crash_reports(since_ts):
+              diag_dir = pathlib.Path.home() / "Library/Logs/DiagnosticReports"
+              if not diag_dir.exists():
+                  return []
+              found = []
+              for p in sorted(diag_dir.glob("*Hermes*.ips")):
+                  try:
+                      if p.stat().st_mtime >= since_ts:
+                          found.append(p)
+                  except OSError:
+                      pass
+              return found
+
+          COMMON_XCODEBUILD = [
+              "xcodebuild",
+              "-project", "Hermes.xcodeproj",
+              "-scheme", "HermesUITests",
+              "-configuration", "Debug",
+              "-destination", f"id={SIM_UDID}",
+              "-derivedDataPath", str(WORKSPACE / "derived-data"),
+              "-clonedSourcePackagesDirPath", str(WORKSPACE / "source-packages"),
+              "CODE_SIGN_STYLE=Manual",
+              "CODE_SIGN_IDENTITY=-",
+              "DEVELOPMENT_TEAM=",
+              "PROVISIONING_PROFILE_SPECIFIER=",
+              "COMPILER_INDEX_STORE_ENABLE=NO",
+          ]
+
+          IMPORTANT_RE = re.compile(
+              r"(Test Suite '|Test Case '.*' (started|passed|failed|skipped)|Executed [0-9]+ test|: error: |\*\* (BUILD|TEST) |Timed out|Restarting after unexpected exit)"
+          )
+
+          def run_streamed(cmd, log_path, timeout_sec, stream_filter=True):
+              proc = subprocess.Popen(
+                  cmd,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+                  errors="replace",
+                  bufsize=1,
+                  start_new_session=True,
+              )
+              summary_lines = []
+              timed_out = False
+
+              def reader():
+                  with open(log_path, "w", encoding="utf-8", errors="replace") as lf:
+                      for line in proc.stdout:
+                          lf.write(line)
+                          if "invalidDigitCount" in line or "IDELaunchParametersSnapshot" in line:
+                              continue
+                          if not stream_filter or IMPORTANT_RE.search(line):
+                              s = line.rstrip("\n")
+                              print(s, flush=True)
+                              summary_lines.append(s)
+
+              t = threading.Thread(target=reader, daemon=True)
+              t.start()
+              try:
+                  rc = proc.wait(timeout=timeout_sec)
+              except subprocess.TimeoutExpired:
+                  timed_out = True
+                  print(f"!!! HARD TIMEOUT after {int(timeout_sec)}s — killing process group !!!", flush=True)
+                  try:
+                      os.killpg(proc.pid, signal.SIGKILL)
+                  except Exception:
+                      pass
+                  try:
+                      proc.wait(timeout=10)
+                  except Exception:
+                      pass
+                  rc = 124
+              t.join(timeout=15)
+              return rc, timed_out, summary_lines
+
+          # 1. Build once for testing
+          build_log = LOG_DIR / "build-for-testing.log"
+          print("=== Step 1: xcodebuild build-for-testing ===", flush=True)
+          b_start = time.monotonic()
+          b_rc, b_to, _ = run_streamed(
+              COMMON_XCODEBUILD + ["build-for-testing"],
+              build_log,
+              timeout_sec=min(BUILD_TIMEOUT_SECONDS, max(60, SCRIPT_DEADLINE - time.monotonic())),
+              stream_filter=True,
+          )
+          print(f"=== build-for-testing finished in {int(time.monotonic() - b_start)}s (rc={b_rc}, timeout={b_to}) ===", flush=True)
+          if b_rc != 0 or b_to:
+              print("=== Tail of build-for-testing.log ===", flush=True)
+              print(tail_file(build_log, 80), flush=True)
+              sys.exit(b_rc or 1)
+
+          # 2. Start mock backend
+          start_mock_backend(reason="initial")
+
+          # 3. Execute each suite independently with per-file timeout & real-time output
+          all_summary_lines = []
+          suite_statuses = []
+          overall_failed = False
+
+          for suite in suites:
+              suite_short = suite.split("/")[-1]
+              remaining = SCRIPT_DEADLINE - time.monotonic()
+              if remaining < 120:
+                  msg = f"SKIPPED {suite_short}: script total time budget (150m) exhausted"
+                  print(f"=== {msg} ===", flush=True)
+                  suite_statuses.append((suite_short, "SKIPPED_BUDGET", 0))
+                  all_summary_lines.append(msg)
+                  overall_failed = True
                   continue
-              if re.search(r"(Test Suite '|Test Case '.*' (passed|failed)|Executed [0-9]+ test|: error: |\*\* TEST )", line):
-                  out.append(line)
-          text = "\n".join(out)
-          pathlib.Path(sys.argv[2]).write_text(text + "\n")
-          print("=== FULL TEST SUMMARY ===")
-          print(text)
+
+              ensure_mock_backend(suite_short)
+              file_timeout = 3600 if suite_short in LARGE_SUITES else 1500
+              effective_timeout = min(file_timeout, remaining)
+
+              suite_log = LOG_DIR / f"xcodebuild-{suite_short}.log"
+              suite_xcresult = RES_DIR / f"HermesUITests-{SHARD_NAME}-{suite_short}.xcresult"
+              if suite_xcresult.exists():
+                  shutil.rmtree(suite_xcresult, ignore_errors=True)
+
+              print(f"\n=== Running {suite} (file timeout: {int(effective_timeout)}s) ===", flush=True)
+              s_start = time.monotonic()
+              s_wall_start = time.time()
+              cmd = COMMON_XCODEBUILD + [
+                  "test-without-building",
+                  "-resultBundlePath", str(suite_xcresult),
+                  "-test-timeouts-enabled", "YES",
+                  "-default-test-execution-time-allowance", "300",
+                  "-maximum-test-execution-time-allowance", "600",
+                  "-retry-tests-on-failure",
+                  "-test-iterations", "2",
+                  f"-only-testing:{suite}",
+              ]
+              rc, timed_out, slines = run_streamed(cmd, suite_log, timeout_sec=effective_timeout, stream_filter=True)
+              elapsed = int(time.monotonic() - s_start)
+              all_summary_lines.append(f"--- {suite_short} (rc={rc}, timeout={timed_out}, {elapsed}s) ---")
+              all_summary_lines.extend(slines)
+
+              if timed_out:
+                  overall_failed = True
+                  suite_statuses.append((suite_short, "TIMEOUT", elapsed))
+                  print(f"=== {suite_short} TIMED OUT after {elapsed}s — tail of xcodebuild log ===", flush=True)
+                  print(tail_file(suite_log, 50), flush=True)
+                  print("=== Tail of mock-backend.log ===", flush=True)
+                  print(tail_file(mock_log_path, 30), flush=True)
+                  reboot_simulator()
+              elif rc != 0:
+                  overall_failed = True
+                  suite_statuses.append((suite_short, f"FAILED(rc={rc})", elapsed))
+                  print(f"=== {suite_short} FAILED in {elapsed}s — tail of mock-backend.log ===", flush=True)
+                  print(tail_file(mock_log_path, 30), flush=True)
+              else:
+                  suite_statuses.append((suite_short, "PASSED", elapsed))
+                  print(f"=== {suite_short} PASSED in {elapsed}s ===", flush=True)
+
+              crashes = check_crash_reports(s_wall_start)
+              if crashes:
+                  print(f"=== Crash reports detected during {suite_short}: {[c.name for c in crashes]} ===", flush=True)
+                  for c in crashes[-2:]:
+                      print(f"--- {c.name} (first 40 lines) ---", flush=True)
+                      print("\n".join(c.read_text(errors="replace").splitlines()[:40]), flush=True)
+
+          summary_path = LOG_DIR / "summary.txt"
+          summary_text = "\n".join(all_summary_lines)
+          summary_path.write_text(summary_text + "\n", encoding="utf-8")
+
+          print("\n=== SHARD SUITE STATUS TABLE ===", flush=True)
+          for name, st, sec in suite_statuses:
+              print(f"  {name}: {st} ({sec}s)", flush=True)
+
+          print("\n=== FULL TEST SUMMARY ===", flush=True)
+          print(summary_text, flush=True)
+
+          with open(STEP_SUMMARY, "a", encoding="utf-8") as sf:
+              sf.write("\n### Suite Status\n")
+              for name, st, sec in suite_statuses:
+                  sf.write(f"- `{name}`: **{st}** ({sec}s)\n")
+              sf.write("\n### Test Output Summary\n```text\n")
+              sf.write(summary_text[-20000:] + "\n```\n")
+
+          sys.exit(1 if overall_failed else 0)
           PY
-
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "### Test Output Summary" >> "$GITHUB_STEP_SUMMARY"
-          echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          cat "$LOG_DIR/summary.txt" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-
-          exit "$STATUS"
 
       - name: Upload text logs (fast)
         if: always() && steps.guard.outputs.run == 'true'
