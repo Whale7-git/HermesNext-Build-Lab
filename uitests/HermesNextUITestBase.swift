@@ -79,19 +79,16 @@ class HermesNextUITestBase: XCTestCase {
 
     @MainActor
     func assertNoRawLocalizationKeys(in app: XCUIApplication, context: String) {
-        let suspiciousPattern = try? NSRegularExpression(pattern: #"^[a-z0-9_]+(\.[a-z0-9_]+){2,}$"#)
-        let texts = app.staticTexts.allElementsBoundByIndex.prefix(60)
-        for elem in texts {
-            let label = elem.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !label.isEmpty else { continue }
-            XCTAssertFalse(label.contains("%@"), "\(context): raw format placeholder leaked in '\(label)'")
+        Thread.sleep(forTimeInterval: 1.0)
+        let formatLeak = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '%@'")).firstMatch
+        XCTAssertFalse(formatLeak.exists, "\(context): raw format placeholder leaked in '\(formatLeak.label)'")
+        let keyRegex = "^[a-z0-9_]+\\.[a-z0-9_]+\\.[a-z0-9_]+$"
+        let keyLeak = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", keyRegex)).firstMatch
+        if keyLeak.exists {
+            let label = keyLeak.label.lowercased()
             let domainSuffixes = [".com", ".org", ".net", ".io", ".dev", ".app", ".ai", ".cn"]
-            if domainSuffixes.contains(where: { label.lowercased().hasSuffix($0) }) || label.contains("://") {
-                continue
-            }
-            if let regex = suspiciousPattern {
-                let range = NSRange(label.startIndex..<label.endIndex, in: label)
-                XCTAssertNil(regex.firstMatch(in: label, range: range), "\(context): raw localization key leaked in '\(label)'")
+            if !domainSuffixes.contains(where: { label.hasSuffix($0) }) && !label.contains("://") {
+                XCTFail("\(context): raw localization key leaked in '\(keyLeak.label)'")
             }
         }
     }

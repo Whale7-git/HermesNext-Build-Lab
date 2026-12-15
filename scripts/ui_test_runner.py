@@ -43,10 +43,10 @@ XCTESTRUN_PATH = os.environ["XCTESTRUN_PATH"]
 STEP_SUMMARY = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
 
 SCRIPT_MAX_SECONDS = 120 * 60
-SUITE_TIMEOUT_DEFAULT = 900      # 15 min per normal suite
-SUITE_TIMEOUT_LARGE = 1500       # 25 min for large suites before degrading
-SILENCE_TIMEOUT_SEC = 180        # 3 min without xcodebuild output => hung
-METHOD_TIMEOUT_SEC = 180         # 2.5 min per isolated test method
+SUITE_TIMEOUT_DEFAULT = 600      # 15 min per normal suite
+SUITE_TIMEOUT_LARGE = 900       # 25 min for large suites before degrading
+SILENCE_TIMEOUT_SEC = 120        # 3 min without xcodebuild output => hung
+METHOD_TIMEOUT_SEC = 120         # 2.5 min per isolated test method
 SCRIPT_DEADLINE = time.monotonic() + SCRIPT_MAX_SECONDS
 
 LARGE_SUITES = {
@@ -267,7 +267,7 @@ def run_streamed_with_watchdog(cmd, log_path, hard_timeout_sec, silence_timeout_
     return rc, timeout_reason[0], summary_lines
 
 
-def build_xcodebuild_cmd(only_testing_target, xcresult_path, retry_on_failure=True):
+def build_xcodebuild_cmd(only_testing_target, xcresult_path, retry_on_failure=False):
     cmd = [
         "xcodebuild",
         "test-without-building",
@@ -376,7 +376,7 @@ def main():
                     build_xcodebuild_cmd(f"{suite}/{method}", m_xcresult, retry_on_failure=False),
                     m_log,
                     hard_timeout_sec=METHOD_TIMEOUT_SEC,
-                    silence_timeout_sec=150,
+                    silence_timeout_sec=100,
                 )
                 m_elapsed = int(time.monotonic() - m_start)
                 if m_to is not None:

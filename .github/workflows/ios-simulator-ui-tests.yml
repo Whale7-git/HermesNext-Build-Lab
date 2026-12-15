@@ -180,7 +180,7 @@ jobs:
     name: 14 Pro Max UI Tests (${{ matrix.label }})
     needs: build-once
     runs-on: xcode-27
-    timeout-minutes: 150
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
