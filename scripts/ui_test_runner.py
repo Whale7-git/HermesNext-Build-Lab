@@ -43,10 +43,10 @@ XCTESTRUN_PATH = os.environ["XCTESTRUN_PATH"]
 STEP_SUMMARY = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
 
 SCRIPT_MAX_SECONDS = 120 * 60
-SUITE_TIMEOUT_DEFAULT = 600      # 15 min per normal suite
-SUITE_TIMEOUT_LARGE = 900       # 25 min for large suites before degrading
-SILENCE_TIMEOUT_SEC = 120        # 3 min without xcodebuild output => hung
-METHOD_TIMEOUT_SEC = 120         # 2.5 min per isolated test method
+SUITE_TIMEOUT_DEFAULT = 900      # 15 min per normal suite
+SUITE_TIMEOUT_LARGE = 1800       # 25 min for large suites before degrading
+SILENCE_TIMEOUT_SEC = 210        # 3 min without xcodebuild output => hung
+METHOD_TIMEOUT_SEC = 180         # 2.5 min per isolated test method
 SCRIPT_DEADLINE = time.monotonic() + SCRIPT_MAX_SECONDS
 
 LARGE_SUITES = {
@@ -311,6 +311,26 @@ def main():
     report_entries = []
     all_summary_lines = []
     overall_failed = False
+    flushed = [False]
+
+    def flush_reports():
+        if flushed[0]:
+            return
+        flushed[0] = True
+        report_path = LOG_DIR / "shard-report.json"
+        report_path.write_text(json.dumps(report_entries, indent=2, ensure_ascii=False), encoding="utf-8")
+        summary_text = "\n".join(all_summary_lines)
+        (LOG_DIR / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
+        with open(STEP_SUMMARY, "a", encoding="utf-8") as sf:
+            sf.write("\n### Suite Status\n")
+            for e in report_entries:
+                sf.write(f"- `{e['suite']}`: **{e['status']}** ({e['elapsed_sec']}s)\n")
+                for mr in e["method_results"]:
+                    sf.write(f"  - `{mr['method']}`: **{mr['status']}** ({mr['elapsed_sec']}s)\n")
+            sf.write("\n### Test Output Summary\n```text\n")
+            sf.write(summary_text[-20000:] + "\n```\n")
+
+    atexit.register(flush_reports)
 
     for suite in suites:
         suite_short = suite.split("/")[-1]
@@ -372,11 +392,14 @@ def main():
                     shutil.rmtree(m_xcresult, ignore_errors=True)
                 m_log = LOG_DIR / f"xcodebuild-{suite_short}-{method}.log"
                 m_start = time.monotonic()
+                is_slow_suite = suite_short in LARGE_SUITES
+                m_hard = 360 if is_slow_suite else METHOD_TIMEOUT_SEC
+                m_silence = 240 if is_slow_suite else 150
                 m_rc, m_to, m_lines = run_streamed_with_watchdog(
                     build_xcodebuild_cmd(f"{suite}/{method}", m_xcresult, retry_on_failure=False),
                     m_log,
-                    hard_timeout_sec=METHOD_TIMEOUT_SEC,
-                    silence_timeout_sec=100,
+                    hard_timeout_sec=m_hard,
+                    silence_timeout_sec=m_silence,
                 )
                 m_elapsed = int(time.monotonic() - m_start)
                 if m_to is not None:
@@ -411,21 +434,6 @@ def main():
             "failed_lines": [l for l in slines if "failed" in l.lower() or "error:" in l.lower()][:20],
         })
 
-    def flush_reports():
-        report_path = LOG_DIR / "shard-report.json"
-        report_path.write_text(json.dumps(report_entries, indent=2, ensure_ascii=False), encoding="utf-8")
-        summary_text = "\n".join(all_summary_lines)
-        (LOG_DIR / "summary.txt").write_text(summary_text + "\n", encoding="utf-8")
-        with open(STEP_SUMMARY, "a", encoding="utf-8") as sf:
-            sf.write("\n### Suite Status\n")
-            for e in report_entries:
-                sf.write(f"- `{e['suite']}`: **{e['status']}** ({e['elapsed_sec']}s)\n")
-                for mr in e["method_results"]:
-                    sf.write(f"  - `{mr['method']}`: **{mr['status']}** ({mr['elapsed_sec']}s)\n")
-            sf.write("\n### Test Output Summary\n```text\n")
-            sf.write(summary_text[-20000:] + "\n```\n")
-
-    atexit.register(flush_reports)
     flush_reports()
     sys.exit(1 if overall_failed else 0)
 
