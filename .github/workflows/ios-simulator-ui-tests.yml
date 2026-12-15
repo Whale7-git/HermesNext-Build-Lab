@@ -106,6 +106,7 @@ jobs:
           path: lab
 
       - name: Checkout latest HermesNext source (read-only)
+        id: checkout_upstream
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Whale7-git/HermesNext
@@ -114,12 +115,21 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Restore build products cache
+        id: build_products_cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: dist/build-products.tar.gz
+          key: sim-build-products-v1-${{ runner.arch }}-${{ steps.checkout_upstream.outputs.commit }}-overlays-${{ env.APPLY_OVERLAYS }}-${{ hashFiles('lab/uitests/*.swift') }}
+
       - name: Set up Python 3.14
+        if: steps.build_products_cache.outputs.cache-hit != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.14'
 
       - name: Restore Swift packages cache
+        if: steps.build_products_cache.outputs.cache-hit != 'true'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
@@ -128,7 +138,17 @@ jobs:
           key: sim-spm-v1-${{ runner.arch }}-${{ hashFiles('upstream/project.yml', 'upstream/Packages/*/Package.swift', 'upstream/Packages/*/Package.resolved') }}
           restore-keys: sim-spm-v1-${{ runner.arch }}-
 
+      - name: Restore DerivedData cache
+        if: steps.build_products_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: derived-data
+          key: sim-derived-data-v1-${{ runner.arch }}-${{ steps.checkout_upstream.outputs.commit }}-overlays-${{ env.APPLY_OVERLAYS }}-${{ hashFiles('lab/uitests/*.swift') }}
+          restore-keys: |
+            sim-derived-data-v1-${{ runner.arch }}-
+
       - name: Prepare HermesNext project
+        if: steps.build_products_cache.outputs.cache-hit != 'true'
         working-directory: upstream
         run: |
           set -euo pipefail
@@ -142,10 +162,12 @@ jobs:
           xcodegen generate
 
       - name: Select iPhone 14 Pro Max Simulator
+        if: steps.build_products_cache.outputs.cache-hit != 'true'
         id: sim
         run: python3 lab/scripts/select_14pm_simulator.py
 
       - name: Build for testing (once)
+        if: steps.build_products_cache.outputs.cache-hit != 'true'
         working-directory: upstream
         run: |
           set -euo pipefail
@@ -163,6 +185,7 @@ jobs:
             COMPILER_INDEX_STORE_ENABLE=NO
 
       - name: Package Build/Products and xctestrun
+        if: steps.build_products_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist"
