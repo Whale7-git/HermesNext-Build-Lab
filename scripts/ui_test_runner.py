@@ -185,10 +185,13 @@ def check_crash_reports(since_ts):
     diag_dir = pathlib.Path.home() / "Library/Logs/DiagnosticReports"
     if not diag_dir.exists():
         return []
+    crash_dir = LOG_DIR / "crashes"
+    crash_dir.mkdir(parents=True, exist_ok=True)
     found = []
     for p in sorted(diag_dir.glob("*Hermes*.ips")):
         try:
             if p.stat().st_mtime >= since_ts:
+                shutil.copy2(p, crash_dir / p.name)
                 found.append(p.name)
         except OSError:
             pass
