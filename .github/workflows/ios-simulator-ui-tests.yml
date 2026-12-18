@@ -9,7 +9,7 @@ on:
         default: 'main'
         type: string
       test_suite:
-        description: 'Test scope: all (6-shard 14PM UI), rerun7, rerun_flags, smoke, bot, chat, custom'
+        description: 'Test scope: all (7-shard 14PM UI), rerun7, rerun_flags, smoke, bot, chat, custom'
         required: false
         default: 'all'
         type: choice
@@ -94,6 +94,89 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
+
+  plan-shards:
+    name: Plan UI Test Shards
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          SUITE: ${{ env.TEST_SUITE }}
+        run: |
+          python3 - << 'PY'
+          import json, os
+
+          suite = os.environ["SUITE"]
+          shards = [
+              {
+                  "shard": "shard-1-core-chat",
+                  "label": "Shard 1 (Core Chat)",
+                  "tests": "HermesUITests/LaunchAppearanceUITests HermesUITests/InboxUITests HermesUITests/NewChatComposerUITests HermesUITests/NativeNavigationUITests HermesUITests/ToolbarButtonsUITests HermesUITests/HermesNextSuite01To03UITests",
+                  "rerun7_tests": "HermesUITests/BotChatCompactUITests HermesUITests/GatewayRelayUITests",
+                  "rerun_flags_tests": "HermesUITests/BotChatCompactUITests HermesUITests/GatewayRelayUITests",
+              },
+              {
+                  "shard": "shard-2-chat-groups",
+                  "label": "Shard 2 (Groups & Processes)",
+                  "tests": "HermesUITests/GroupChatUITests HermesUITests/RowCountUITests HermesUITests/ProcessesUITests HermesUITests/IndicatorsUITests",
+                  "rerun7_tests": "HermesUITests/GatewaySwitcherUITests HermesUITests/ProcessesUITests",
+                  "rerun_flags_tests": "HermesUITests/IndicatorsUITests HermesUITests/RowCountUITests",
+              },
+              {
+                  "shard": "shard-3-bot-gateway",
+                  "label": "Shard 3 (Bot & Gateway)",
+                  "tests": "HermesUITests/BotChatCompactUITests HermesUITests/BotQuickActionUITests HermesUITests/GatewayRelayUITests HermesUITests/GatewaySwitcherUITests HermesUITests/HermesNextSuite04To06UITests HermesUITests/HermesNextSuite10UITests",
+                  "rerun7_tests": "HermesUITests/RequestCardUITests",
+                  "rerun_flags_tests": "HermesUITests/GroupChatUITests",
+              },
+              {
+                  "shard": "shard-4-requests-plugins",
+                  "label": "Shard 4 (Requests & Plugins)",
+                  "tests": "HermesUITests/RequestCardUITests HermesUITests/PluginsUITests",
+                  "rerun7_tests": "",
+                  "rerun_flags_tests": "",
+              },
+              {
+                  "shard": "shard-5-problems",
+                  "label": "Shard 5 (Problems)",
+                  "tests": "HermesUITests/AreaProblemsUITests HermesUITests/ChatProblemsUITests HermesUITests/ChatRestProblemsUITests HermesUITests/FileProblemsUITests HermesUITests/ProblemViewsUITests HermesUITests/HermesNextSuite07To09UITests",
+                  "rerun7_tests": "",
+                  "rerun_flags_tests": "HermesUITests/ChatRestProblemsUITests",
+              },
+              {
+                  "shard": "shard-6-widgets-voice-layout",
+                  "label": "Shard 6 (Widgets, Voice & Landscape)",
+                  "tests": "HermesUITests/WidgetsUITests HermesUITests/VoiceUITests HermesUITests/VoiceOverFocusUITests HermesUITests/DuoLayoutUITests",
+                  "rerun7_tests": "HermesUITests/WidgetsUITests",
+                  "rerun_flags_tests": "HermesUITests/VoiceOverFocusUITests",
+              },
+              {
+                  "shard": "shard-7-widget-gallery",
+                  "label": "Shard 7 (Widget Gallery)",
+                  "tests": "HermesUITests/WidgetGalleryUITests",
+                  "rerun7_tests": "HermesUITests/WidgetGalleryUITests",
+                  "rerun_flags_tests": "",
+              },
+          ]
+
+          if suite == "all":
+              selected = shards
+          elif suite == "rerun7":
+              selected = [s for s in shards if s["rerun7_tests"]]
+          elif suite == "rerun_flags":
+              selected = [s for s in shards if s["rerun_flags_tests"]]
+          else:
+              # smoke, bot, chat, custom run only in a single runner
+              selected = [shards[0]]
+
+          payload = json.dumps({"include": selected}, separators=(",", ":"))
+          print(f"Selected {len(selected)} shard(s) for suite={suite}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"matrix={payload}\n")
+          PY
 
   build-once:
     name: Build Once for iPhone 14 Pro Max Testing
@@ -201,109 +284,19 @@ jobs:
 
   simulator-ui-tests:
     name: 14 Pro Max UI Tests (${{ matrix.label }})
-    needs: build-once
+    needs: [build-once, plan-shards]
     runs-on: xcode-27
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - shard: shard-1-core-chat
-            label: Shard 1 (Core Chat)
-            tests: >-
-              HermesUITests/LaunchAppearanceUITests
-              HermesUITests/InboxUITests
-              HermesUITests/NewChatComposerUITests
-              HermesUITests/NativeNavigationUITests
-              HermesUITests/ToolbarButtonsUITests
-              HermesUITests/HermesNextSuite01To03UITests
-            rerun7_tests: >-
-              HermesUITests/BotChatCompactUITests
-              HermesUITests/GatewayRelayUITests
-            rerun_flags_tests: >-
-              HermesUITests/BotChatCompactUITests
-              HermesUITests/GatewayRelayUITests
-          - shard: shard-2-chat-groups
-            label: Shard 2 (Groups & Processes)
-            tests: >-
-              HermesUITests/GroupChatUITests
-              HermesUITests/RowCountUITests
-              HermesUITests/ProcessesUITests
-              HermesUITests/IndicatorsUITests
-            rerun7_tests: >-
-              HermesUITests/GatewaySwitcherUITests
-              HermesUITests/ProcessesUITests
-            rerun_flags_tests: >-
-              HermesUITests/IndicatorsUITests
-              HermesUITests/RowCountUITests
-          - shard: shard-3-bot-gateway
-            label: Shard 3 (Bot & Gateway)
-            tests: >-
-              HermesUITests/BotChatCompactUITests
-              HermesUITests/BotQuickActionUITests
-              HermesUITests/GatewayRelayUITests
-              HermesUITests/GatewaySwitcherUITests
-              HermesUITests/HermesNextSuite04To06UITests
-              HermesUITests/HermesNextSuite10UITests
-            rerun7_tests: >-
-              HermesUITests/RequestCardUITests
-            rerun_flags_tests: >-
-              HermesUITests/GroupChatUITests
-          - shard: shard-4-requests-plugins
-            label: Shard 4 (Requests & Plugins)
-            tests: >-
-              HermesUITests/RequestCardUITests
-              HermesUITests/PluginsUITests
-            rerun7_tests: ""
-            rerun_flags_tests: ""
-          - shard: shard-5-problems
-            label: Shard 5 (Problems)
-            tests: >-
-              HermesUITests/AreaProblemsUITests
-              HermesUITests/ChatProblemsUITests
-              HermesUITests/ChatRestProblemsUITests
-              HermesUITests/FileProblemsUITests
-              HermesUITests/ProblemViewsUITests
-              HermesUITests/HermesNextSuite07To09UITests
-            rerun7_tests: ""
-            rerun_flags_tests: >-
-              HermesUITests/ChatRestProblemsUITests
-          - shard: shard-6-widgets-voice-layout
-            label: Shard 6 (Widgets, Voice & Landscape)
-            tests: >-
-              HermesUITests/WidgetsUITests
-              HermesUITests/VoiceUITests
-              HermesUITests/VoiceOverFocusUITests
-              HermesUITests/DuoLayoutUITests
-            rerun7_tests: >-
-              HermesUITests/WidgetsUITests
-            rerun_flags_tests: >-
-              HermesUITests/VoiceOverFocusUITests
-          - shard: shard-7-widget-gallery
-            label: Shard 7 (Widget Gallery)
-            tests: >-
-              HermesUITests/WidgetGalleryUITests
-            rerun7_tests: >-
-              HermesUITests/WidgetGalleryUITests
-            rerun_flags_tests: "" 
+      matrix: ${{ fromJson(needs.plan-shards.outputs.matrix) }}
     steps:
-      - name: Guard targeted suites
-        id: guard
-        run: |
-          if [ "$TEST_SUITE" != "all" ] && [ "$TEST_SUITE" != "rerun7" ] && [ "$TEST_SUITE" != "rerun_flags" ] && [ "${{ matrix.shard }}" != "shard-1-core-chat" ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Checkout HermesNext-Build-Lab scripts
-        if: steps.guard.outputs.run == 'true'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: lab
 
       - name: Checkout HermesNext source (read-only, for mock backend & method discovery)
-        if: steps.guard.outputs.run == 'true'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: Whale7-git/HermesNext
@@ -313,20 +306,17 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python 3.14
-        if: steps.guard.outputs.run == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.14'
 
       - name: Download build products
-        if: steps.guard.outputs.run == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: sim-build-products
           path: dist
 
       - name: Unpack build products and relocate xctestrun paths
-        if: steps.guard.outputs.run == 'true'
         id: unpack
         run: |
           set -euo pipefail
@@ -352,12 +342,10 @@ jobs:
           echo "xctestrun=$XCTESTRUN_FILE" >> "$GITHUB_OUTPUT"
 
       - name: Select and boot iPhone 14 Pro Max Simulator (zh-Hans)
-        if: steps.guard.outputs.run == 'true'
         id: sim
         run: python3 lab/scripts/select_14pm_simulator.py
 
       - name: Run non-blocking UI test shard
-        if: steps.guard.outputs.run == 'true'
         env:
           SIM_UDID: ${{ steps.sim.outputs.udid }}
           SHARD_NAME: ${{ matrix.shard }}
@@ -371,7 +359,7 @@ jobs:
           python3 -u lab/scripts/ui_test_runner.py
 
       - name: Upload shard logs and screenshots
-        if: always() && steps.guard.outputs.run == 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ui-logs-${{ matrix.shard }}
@@ -379,7 +367,7 @@ jobs:
           retention-days: 7
 
       - name: Upload shard xcresult
-        if: always() && steps.guard.outputs.run == 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ui-xcresult-${{ matrix.shard }}
