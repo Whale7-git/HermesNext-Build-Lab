@@ -182,6 +182,8 @@ jobs:
     name: Build Once for iPhone 14 Pro Max Testing
     runs-on: xcode-27
     timeout-minutes: 60
+    outputs:
+      upstream_commit: ${{ steps.checkout_upstream.outputs.commit }}
     steps:
       - name: Checkout HermesNext-Build-Lab scripts
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -392,6 +394,8 @@ jobs:
           path: all-logs
 
       - name: Generate unified summary table
+        env:
+          UPSTREAM_COMMIT: ${{ needs.build-once.outputs.upstream_commit }}
         run: python3 lab/scripts/summarize_ui_results.py
 
       - name: Upload unified markdown summary
