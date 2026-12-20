@@ -205,7 +205,7 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: dist/build-products.tar.gz
-          key: sim-build-products-v1-${{ runner.arch }}-${{ steps.checkout_upstream.outputs.commit }}-overlays-${{ env.APPLY_OVERLAYS }}-${{ hashFiles('lab/uitests/*.swift') }}
+          key: sim-build-products-v1-${{ runner.arch }}-${{ steps.checkout_upstream.outputs.commit }}-overlays-${{ env.APPLY_OVERLAYS }}-${{ hashFiles('lab/uitests/*.swift', 'lab/scripts/patch_upstream_uitests.py') }}
 
       - name: Set up Python 3.14
         if: steps.build_products_cache.outputs.cache-hit != 'true'
@@ -228,7 +228,7 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: derived-data
-          key: sim-derived-data-v1-${{ runner.arch }}-${{ steps.checkout_upstream.outputs.commit }}-overlays-${{ env.APPLY_OVERLAYS }}-${{ hashFiles('lab/uitests/*.swift') }}
+          key: sim-derived-data-v1-${{ runner.arch }}-${{ steps.checkout_upstream.outputs.commit }}-overlays-${{ env.APPLY_OVERLAYS }}-${{ hashFiles('lab/uitests/*.swift', 'lab/scripts/patch_upstream_uitests.py') }}
           restore-keys: |
             sim-derived-data-v1-${{ runner.arch }}-
 
@@ -243,6 +243,7 @@ jobs:
             python3 Scripts/prepare-hermesnext.py
             python3 Scripts/apply-hermesnext-customizations.py --report "$GITHUB_WORKSPACE/build-meta/overlays.json"
           fi
+          python3 "$GITHUB_WORKSPACE/lab/scripts/patch_upstream_uitests.py" "$GITHUB_WORKSPACE/upstream"
           cp -v "$GITHUB_WORKSPACE/lab/uitests/"*.swift UITests/
           xcodegen generate
 
