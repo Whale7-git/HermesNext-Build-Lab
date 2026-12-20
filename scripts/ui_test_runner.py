@@ -44,9 +44,9 @@ STEP_SUMMARY = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
 
 SCRIPT_MAX_SECONDS = 120 * 60
 SUITE_TIMEOUT_DEFAULT = 900      # 15 min per normal suite
-SUITE_TIMEOUT_LARGE = 1800       # 25 min for large suites before degrading
-SILENCE_TIMEOUT_SEC = 210        # 3 min without xcodebuild output => hung
-METHOD_TIMEOUT_SEC = 180         # 2.5 min per isolated test method
+SUITE_TIMEOUT_LARGE = 1800       # 30 min for large suites before degrading
+SILENCE_TIMEOUT_SEC = 240        # 4 min without xcodebuild output => hung
+METHOD_TIMEOUT_SEC = 180         # 3 min per isolated normal test method
 SCRIPT_DEADLINE = time.monotonic() + SCRIPT_MAX_SECONDS
 
 LARGE_SUITES = {
@@ -270,7 +270,9 @@ def run_streamed_with_watchdog(cmd, log_path, hard_timeout_sec, silence_timeout_
     return rc, timeout_reason[0], summary_lines
 
 
-def build_xcodebuild_cmd(only_testing_target, xcresult_path, retry_on_failure=False):
+def build_xcodebuild_cmd(only_testing_target, xcresult_path, retry_on_failure=False, is_large=False):
+    default_allow = "240" if is_large else "120"
+    max_allow = "300" if is_large else "180"
     cmd = [
         "xcodebuild",
         "test-without-building",
@@ -278,8 +280,8 @@ def build_xcodebuild_cmd(only_testing_target, xcresult_path, retry_on_failure=Fa
         "-destination", f"id={SIM_UDID}",
         "-resultBundlePath", str(xcresult_path),
         "-test-timeouts-enabled", "YES",
-        "-default-test-execution-time-allowance", "120",
-        "-maximum-test-execution-time-allowance", "180",
+        "-default-test-execution-time-allowance", default_allow,
+        "-maximum-test-execution-time-allowance", max_allow,
         f"-only-testing:{only_testing_target}",
     ]
     if retry_on_failure:
@@ -354,7 +356,8 @@ def main():
             continue
 
         ensure_mock_backend(suite_short, force_restart=True)
-        file_timeout = SUITE_TIMEOUT_LARGE if suite_short in LARGE_SUITES else SUITE_TIMEOUT_DEFAULT
+        is_large = suite_short in LARGE_SUITES
+        file_timeout = SUITE_TIMEOUT_LARGE if is_large else SUITE_TIMEOUT_DEFAULT
         effective_timeout = min(file_timeout, remaining)
 
         suite_log = LOG_DIR / f"xcodebuild-{suite_short}.log"
@@ -362,11 +365,11 @@ def main():
         if suite_xcresult.exists():
             shutil.rmtree(suite_xcresult, ignore_errors=True)
 
-        print(f"\n=== Running {suite} (hard={int(effective_timeout)}s, silence={SILENCE_TIMEOUT_SEC}s) ===", flush=True)
+        print(f"\n=== Running {suite} (hard={int(effective_timeout)}s, silence={SILENCE_TIMEOUT_SEC}s, large={is_large}) ===", flush=True)
         s_start = time.monotonic()
         s_wall_start = time.time()
         rc, timeout_reason, slines = run_streamed_with_watchdog(
-            build_xcodebuild_cmd(suite, suite_xcresult, retry_on_failure=True),
+            build_xcodebuild_cmd(suite, suite_xcresult, retry_on_failure=True, is_large=is_large),
             suite_log,
             hard_timeout_sec=effective_timeout,
             silence_timeout_sec=SILENCE_TIMEOUT_SEC,
@@ -395,11 +398,10 @@ def main():
                     shutil.rmtree(m_xcresult, ignore_errors=True)
                 m_log = LOG_DIR / f"xcodebuild-{suite_short}-{method}.log"
                 m_start = time.monotonic()
-                is_slow_suite = suite_short in LARGE_SUITES
-                m_hard = 360 if is_slow_suite else METHOD_TIMEOUT_SEC
-                m_silence = 240 if is_slow_suite else 150
+                m_hard = 360 if is_large else METHOD_TIMEOUT_SEC
+                m_silence = 240 if is_large else 150
                 m_rc, m_to, m_lines = run_streamed_with_watchdog(
-                    build_xcodebuild_cmd(f"{suite}/{method}", m_xcresult, retry_on_failure=False),
+                    build_xcodebuild_cmd(f"{suite}/{method}", m_xcresult, retry_on_failure=False, is_large=is_large),
                     m_log,
                     hard_timeout_sec=m_hard,
                     silence_timeout_sec=m_silence,

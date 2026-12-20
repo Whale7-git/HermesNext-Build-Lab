@@ -1,9 +1,9 @@
 import XCTest
 
-/// Covers Suites 01-03:
-/// - Identity, Onboarding/Demo, Pairing, DeepLink, Language Switch (#1, #2, #9, #10, #11)
-/// - Card Chat List, Relative Time, Sidebar/QuickOpen/Inbox/Search, Badge Quick Actions (#13, #16, #19)
-/// - Streaming, Return-to-Send/IME, Mid-run Steer, Context Ring, Questions Outline, Message Export (#12, #15, #18, #20, #21, #22)
+/// Covers Suites 01-03 (Build 68):
+/// - Identity, Pure Distribution Settings, Pairing, DeepLink/Resume
+/// - Card Chat List, Relative Time Localization, Global Search Palette
+/// - Composer Return-to-Send/Landscape Draft, Chat More Menu (Context Usage, Questions Outline, Export, Magpie)
 final class HermesNextSuite01To03UITests: HermesNextUITestBase {
 
     @MainActor
@@ -33,7 +33,7 @@ final class HermesNextSuite01To03UITests: HermesNextUITestBase {
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 1)
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        _ = safari.state // verify SpringBoard background transition works cleanly
+        _ = safari.state
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
         attachScreenshot("suite01-deeplink-resume")
@@ -80,7 +80,12 @@ final class HermesNextSuite01To03UITests: HermesNextUITestBase {
         let app = launchHermesNext(extraArgs: ["-HERMES_SEND", "请分点总结三段内容用于测试大纲和导出"])
         waitForConnectedRoot(in: app)
         Thread.sleep(forTimeInterval: 3)
-        _ = tapFirstMatching(app, labels: ["···", "More", "ellipsis.circle"], timeout: 5)
+        let moreBtn = app.buttons["chat.more"].firstMatch
+        if moreBtn.waitForExistence(timeout: 8) && moreBtn.isHittable {
+            moreBtn.tap()
+        } else {
+            _ = tapFirstMatching(app, labels: ["更多", "More", "···", "ellipsis.circle"], timeout: 5)
+        }
         Thread.sleep(forTimeInterval: 1)
         attachScreenshot("suite03-more-menu-outline-export")
         assertNoRawLocalizationKeys(in: app, context: "Suite03 MoreMenu")
