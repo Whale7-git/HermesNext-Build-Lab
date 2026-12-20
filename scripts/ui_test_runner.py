@@ -3,6 +3,8 @@
 
 Features:
 - Uses pre-built .xctestrun from build-once job (test-without-building).
+- Resets simulator app state (terminate + uninstall) before each suite to prevent
+  cross-suite UserDefaults/SwiftData/QuickAction/tab pollution.
 - Enforces per-suite hard timeout + stdout silence watchdog.
 - Automatically degrades a timed-out suite to individual test-method execution
   so one hung test never blocks the remaining tests in the same file.
@@ -138,7 +140,7 @@ def start_mock_backend(extra_args=None, reason="initial"):
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
-    for _ in range(90):
+    for _ in range(180):
         if ports_alive():
             current_backend_args = extra
             print(f"Mock backend ready ({reason}, extra_args={extra}).", flush=True)
@@ -170,6 +172,23 @@ def tail_file(path, n=30):
 def capture_screenshot(tag):
     out = SHOT_DIR / f"{SHARD_NAME}-{tag}.png"
     subprocess.run(["xcrun", "simctl", "io", SIM_UDID, "screenshot", str(out)], check=False)
+
+
+def reset_app_state():
+    """Terminate and uninstall the app between suites so persisted state never leaks."""
+    for bundle_id in ("com.whale7.hermesnext.dev", "com.whale7.hermesnext"):
+        subprocess.run(
+            ["xcrun", "simctl", "terminate", SIM_UDID, bundle_id],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        subprocess.run(
+            ["xcrun", "simctl", "uninstall", SIM_UDID, bundle_id],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
 
 
 def terminate_app_and_recover(reboot=False):
@@ -357,6 +376,7 @@ def main():
             overall_failed = True
             continue
 
+        reset_app_state()
         ensure_mock_backend(suite_short, force_restart=True)
         is_large = suite_short in LARGE_SUITES
         file_timeout = SUITE_TIMEOUT_LARGE if is_large else SUITE_TIMEOUT_DEFAULT
@@ -394,6 +414,7 @@ def main():
                 if SCRIPT_DEADLINE - time.monotonic() < 45:
                     method_results.append({"method": method, "status": "SKIPPED_BUDGET", "elapsed_sec": 0})
                     continue
+                reset_app_state()
                 ensure_mock_backend(suite_short, force_restart=True)
                 m_xcresult = RES_DIR / f"HermesUITests-{SHARD_NAME}-{suite_short}-{method}.xcresult"
                 if m_xcresult.exists():

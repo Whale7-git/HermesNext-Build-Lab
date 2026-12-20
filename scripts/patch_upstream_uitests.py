@@ -2,11 +2,13 @@
 """Pre-build adaptation patches for upstream UITests/*.swift in HermesNext-Build-Lab.
 
 Keeps Whale7-git/HermesNext untouched while adapting upstream UITests in the
-ephemeral CI checkout to match HermesNext's intentional customizations:
+ephemeral CI checkout to match HermesNext's intentional customizations and CI timing:
 1. ProcessesUITests & RequestCardUITests: scope `Send` button queries away from
    the iOS soft-keyboard `.send` return key added by `keyboard_send`.
-2. BotQuickActionUITests: match `HermesNext Dev` (or `Hermes Dev`) on Home Screen.
-3. GatewaySwitcherUITests: use `localhost` for the second mock gateway so it does
+2. ProcessesUITests: exclude the composer's floating chip (`"..., running in the background"`)
+   from `processStep`, which can appear once one of the two processes finishes on slower CI.
+3. BotQuickActionUITests: match `HermesNext Dev` (or `Hermes Dev`) on Home Screen.
+4. GatewaySwitcherUITests: use `localhost` for the second mock gateway so it does
    not trigger `#154` same-baseURL gateway deduplication.
 """
 from __future__ import annotations
@@ -47,8 +49,14 @@ def main() -> None:
 
     patch_file(
         root / "UITests/ProcessesUITests.swift",
-        [('app.buttons["Send"]', NON_KEYBOARD_SEND)],
-        "ProcessesUITests keyboard_send",
+        [
+            ('app.buttons["Send"]', NON_KEYBOARD_SEND),
+            (
+                'NSPredicate(format: "label BEGINSWITH \'Docs site,\' OR label BEGINSWITH \'Release build,\'")',
+                'NSPredicate(format: "(label BEGINSWITH \'Docs site,\' OR label BEGINSWITH \'Release build,\') AND NOT (label CONTAINS \'running in the background\')")',
+            ),
+        ],
+        "ProcessesUITests keyboard_send & chip exclusion",
     )
     patch_file(
         root / "UITests/RequestCardUITests.swift",
