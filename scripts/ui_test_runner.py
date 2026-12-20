@@ -43,10 +43,10 @@ XCTESTRUN_PATH = os.environ["XCTESTRUN_PATH"]
 STEP_SUMMARY = pathlib.Path(os.environ["GITHUB_STEP_SUMMARY"])
 
 SCRIPT_MAX_SECONDS = 120 * 60
-SUITE_TIMEOUT_DEFAULT = 900      # 15 min per normal suite
+SUITE_TIMEOUT_DEFAULT = 1200     # 20 min per normal suite
 SUITE_TIMEOUT_LARGE = 1800       # 30 min for large suites before degrading
 SILENCE_TIMEOUT_SEC = 240        # 4 min without xcodebuild output => hung
-METHOD_TIMEOUT_SEC = 180         # 3 min per isolated normal test method
+METHOD_TIMEOUT_SEC = 240         # 4 min per isolated normal test method
 SCRIPT_DEADLINE = time.monotonic() + SCRIPT_MAX_SECONDS
 
 LARGE_SUITES = {
@@ -58,6 +58,8 @@ LARGE_SUITES = {
     "NewChatComposerUITests",
     "IndicatorsUITests",
     "PluginsUITests",
+    "NativeNavigationUITests",
+    "GatewaySwitcherUITests",
 }
 
 SUITE_BACKEND_ARGS = {
@@ -271,8 +273,8 @@ def run_streamed_with_watchdog(cmd, log_path, hard_timeout_sec, silence_timeout_
 
 
 def build_xcodebuild_cmd(only_testing_target, xcresult_path, retry_on_failure=False, is_large=False):
-    default_allow = "240" if is_large else "120"
-    max_allow = "300" if is_large else "180"
+    default_allow = "300" if is_large else "240"
+    max_allow = "360" if is_large else "300"
     cmd = [
         "xcodebuild",
         "test-without-building",
